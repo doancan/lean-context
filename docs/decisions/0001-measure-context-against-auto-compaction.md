@@ -22,5 +22,5 @@ At each Bash or Read call of the main conversation, the guard reads `$.session.u
 
 - The notes now fire where they help: the same 62-step run got both notes before each of its compactions, and again after the guard re-armed.
 - The guard depends on two Claude Code figures: the usage reading and the breakdown's threshold. If either is unavailable, the guard stays silent and logs that once; nothing else in the plugin is affected.
-- The check rides on Bash and Read calls, which make up over 90% of tool output in real sessions. A turn that grows the context only through other tools is measured at its next Bash or Read call.
+- The check rides on Bash and Read calls, which made up over 90% of tool output in the real sessions we measured. A turn that grows the context only through other tools is measured at its next Bash or Read call.
 - Whether the notes lower cost or raise quality in long sessions is measured separately; this decision only makes them fire at the right time.

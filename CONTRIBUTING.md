@@ -8,7 +8,7 @@ For anything beyond a small fix, open an issue first and describe the problem an
 
 ## Set up
 
-You need [Claude Code](https://code.claude.com) 2.1.333 or later. There is nothing to install: Claude Code runs the TypeScript itself.
+You need [Claude Code](https://code.claude.com) at the version the README's [Install](README.md#install) section requires, or later. There is nothing to install: Claude Code runs the TypeScript itself.
 
 ```sh
 git clone https://github.com/doancan/lean-context.git
@@ -31,7 +31,7 @@ Your editor's TypeScript service uses `tsconfig.json`, which extends the type de
 
 Read [docs/architecture/overview.md](docs/architecture/overview.md) first. In short:
 
-- Behaviour goes in the pure core: modules with no `$`, no I/O and no clock. Only the edge modules and `register.ts` call `$`.
+- Behaviour goes in the pure core: modules with no `$`, no I/O and no clock. `$` is called only from the edge modules and `register.ts`.
 - The plugin fails open. If it cannot do its part, Claude Code's own result goes through unchanged, and an exit status is never lost.
 - Anything shown to the user must be true: label estimates, and never report a share or a saving the plugin cannot back.
 - Strong types, no `any`, named constants, and comments that say why.

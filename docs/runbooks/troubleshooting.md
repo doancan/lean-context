@@ -7,7 +7,7 @@ Start with `/lean`: it says whether the plugin is on, what it did this session, 
 - **Not a terminal session.** The status line row is a terminal feature. In the desktop app and IDEs, use `/lean`.
 - **The plugin is not loaded.** `claude plugin list` should show `lean-context@lean-context` as enabled. Restart Claude Code after installing or updating.
 - **Your own status command fills the space.** A settings `statusLine` command keeps its rows; when it uses every row Claude Code gives the status line, the plugin adds none. Shorten the command's output by a line.
-- **Claude Code is too old.** The plugin needs Claude Code 2.1.333 or later (`claude --version`).
+- **Claude Code is too old.** Compare `claude --version` with the version the README's [Install](../../README.md#install) section requires.
 
 ## `/lean` says the prompt guidance or context diet was "not reached this session"
 
@@ -28,7 +28,9 @@ That is the condenser. The footer names the full log (`…/lean-context/bash-<id
 
 ## A result says its exit status is unknown
 
-The plugin appends a status line to runner commands and reads it back. When the line is missing from the output (the command's output was cut or rewritten by something else, or the command ran in the background and has not finished), the plugin says the status is unknown rather than guess. Treat the run as possibly failed and check it.
+The plugin appends a status line to runner commands and reads it back. When the line is missing from the output (something else cut or rewrote the output), the plugin says the status is unknown rather than guess. Treat the run as possibly failed and check it.
+
+A runner command that moved to the background is different: its result says so, and the model reads the `[lean-context exit N]` line from the finished output.
 
 ## The tallies look wrong
 

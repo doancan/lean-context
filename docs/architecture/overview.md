@@ -9,7 +9,7 @@ What each hook does for the user is in the README's [What it does](../../README.
 Dependencies point one way, from the edge to the core:
 
 ```
-register.ts            wiring: which event runs which code
+register.ts            wiring: which event runs which code, and the glue around it
   │
   ├─ bash-pipeline.ts, saved-output.ts, status-bar.tsx    the edge: everything that calls $
   │     │
@@ -21,9 +21,9 @@ register.ts            wiring: which event runs which code
         ledger, usage-report, reach
 ```
 
-- **Pure core.** Each module takes plain values and returns plain values. They import only `config.ts` (shared names and limits) and `name.ts`. This is where nearly all the behaviour is, and `tests/core.test.ts` tests it directly.
-- **Edge.** The modules that read saved outputs, write full logs, draw the status line or keep state are the only ones that call `$`. `tests/hooks.test.ts` and `tests/robustness.test.ts` drive them through Claude Code's test kit, with the engine's answers stubbed, failures included.
-- **Wiring.** `register.ts` holds no logic of its own beyond choosing which code runs for which event, and the `.catch` paths that keep an exit status when a hook fails.
+- **Pure core.** Each module takes plain values and returns plain values. Core modules import `config.ts` (shared names and limits), `name.ts`, the types in `types/`, and one another, never an edge module. This is where nearly all the behaviour is, and `tests/core.test.ts` tests it directly.
+- **Edge.** The modules that read saved outputs, write full logs, draw the status line or keep state call `$`; so does `register.ts`, and nothing in the core does. `tests/hooks.test.ts` and `tests/robustness.test.ts` drive them through Claude Code's test kit, with the engine's answers stubbed, failures included.
+- **Wiring.** `register.ts` chooses which code runs for which event and holds the glue that needs `$` there: the `/lean` command, delivering the context note, and the `.catch` paths that keep an exit status when a hook fails. Decisions it makes come from the core.
 
 ## Module map
 
@@ -47,7 +47,8 @@ register.ts            wiring: which event runs which code
 | `status-bar.tsx` | The line under the prompt |
 | `state.ts` | Session state, the switch, and the tallies' persistence |
 | `config.ts` | Shared names and limits |
-| `register.ts` | Wiring only |
+| `name.ts` | The plugin's name, in one place |
+| `register.ts` | Wiring, the `/lean` command and note delivery |
 
 `types/index.d.ts` is the `$.state` contract: the one value the plugin keeps there, the session tally, so a hot reload does not lose it.
 
