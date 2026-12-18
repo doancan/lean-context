@@ -44,7 +44,6 @@ import {
   note,
   noteReach,
   readLifetime,
-  resetContextGuard,
   resetLedger,
   restoreLedger,
   session,
@@ -194,7 +193,7 @@ export const register: Register = on => {
     // The earlier outputs are gone after this, so a repeat is no longer one.
     session.lastRuns.delete(e.agentId ?? MAIN_LOOP)
     // A queued context note speaks of the fill before the summary.
-    if (e.agentId === undefined) resetContextGuard()
+    if (e.agentId === undefined) forgetCompaction()
     if (!(await isEnabled($))) return next(e)
     const instructions = [e.instructions, COMPACT_INSTRUCTIONS].filter(Boolean).join('\n\n')
     return next({ ...e, instructions })

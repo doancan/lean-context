@@ -553,6 +553,36 @@ describe('context guard', () => {
     expect((next.context ?? []).join('\n')).toContain('73% of the way')
   })
 
+  test('a new window re-reads the threshold, and a failure to read the fill is logged once', async ($, on) => {
+    let window = WINDOW
+    let threshold = COMPACT_AT
+    let isUsageBroken = false
+    const breakdownReads: number[] = []
+    const { logs } = world(on, {
+      usage: args => {
+        if (isUsageBroken) throw new Error('usage unavailable')
+        if (args.breakdown !== undefined) breakdownReads.push(window)
+        const breakdown = { autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: true }
+        return { startedAt: 0, context: { tokens: 150000, window, percent: 15, breakdown }, rateLimits: [] }
+      },
+    })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    threshold = 1000000
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(breakdownReads).toEqual([WINDOW])
+    window = 200000
+    threshold = 160000
+    const switched = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(breakdownReads).toEqual([WINDOW, 200000])
+    expect((switched.context ?? []).join('\n')).toContain('94% of the way')
+    isUsageBroken = true
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(logs.filter(line => line.includes('not watched for now')).length).toBe(1)
+  })
+
   test('with auto-compaction off, no note is raised', async ($, on) => {
     const fill = contextFill('off')
     world(on, { usage: fill.usage })

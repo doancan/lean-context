@@ -162,7 +162,7 @@ export function rememberRun(loop: string, run: LastRun): void {
 }
 
 /** Follows the context fill; a level crossed queues its note, a fill below the re-arm level drops a stale one. */
-export function noteContextFill(percent: number | undefined): void {
+function noteContextFill(percent: number | undefined): void {
   const step = advanceContextGuard(session.contextWarnedAt, percent)
   session.contextWarnedAt = step.warnedAt
   if (step.note !== undefined) session.pendingContextNote = step.note
@@ -177,7 +177,7 @@ export function takeContextNote(): string | undefined {
 }
 
 /** Forgets the levels warned at and any queued note: after a compaction, or at a new session. */
-export function resetContextGuard(): void {
+function resetContextGuard(): void {
   session.contextWarnedAt = NO_CONTEXT_WARNING
   session.pendingContextNote = undefined
 }
@@ -196,9 +196,13 @@ export async function compactionThresholdFor($: EngineInterface, window: number)
   return threshold
 }
 
-/** A new session (a resume or `/clear` included) reads the threshold afresh and starts unwarned. */
+/**
+ * A new session (a resume or `/clear` included) or a compaction reads the
+ * threshold afresh (auto-compaction may have been turned off) and starts unwarned.
+ */
 export function forgetCompaction(): void {
   session.compaction = undefined
+  session.isFillFailureLogged = false
   resetContextGuard()
 }
 
