@@ -482,6 +482,39 @@ describe('context guard', () => {
     expect((read.context ?? []).join('\n')).toContain('compacted soon')
   })
 
+  test('a compaction, or the switch turned, drops a queued note', async ($, on) => {
+    world(on)
+    on('session.measure', (_, e) => ({ changed: e.changed }))
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] }) as never)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    await measure($, 10)
+    await measure($, 86)
+    await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never).catch(() => undefined)
+    const afterCompaction = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(afterCompaction.context ?? []).toEqual([])
+    await measure($, 72)
+    await $.command.run({ command: 'lean', args: 'off' } as never)
+    await $.command.run({ command: 'lean', args: 'on' } as never)
+    const afterSwitch = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(afterSwitch.context ?? []).toEqual([])
+  })
+
+  test('a failed result carries the note too, and only once', async ($, on) => {
+    world(on)
+    on('session.measure', (_, e) => ({ changed: e.changed }))
+    let isDenied = true
+    on('tool.run', { tool: 'Bash' }, () =>
+      (isDenied ? { deny: 'not allowed' } : { result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    await measure($, 10)
+    await measure($, 75)
+    const failed = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(failed.isError).toBe(true)
+    expect((failed.context ?? []).join('\n')).toContain('75% full')
+    isDenied = false
+    const next = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(next.context ?? []).toEqual([])
+  })
+
   test('off, the context is not watched', async ($, on) => {
     world(on, { store: { [STORE_ENABLED]: false } })
     on('session.measure', (_, e) => ({ changed: e.changed }))

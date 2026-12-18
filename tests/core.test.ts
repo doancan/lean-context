@@ -259,7 +259,7 @@ describe('usage report', () => {
 
   test('says what is not known yet rather than inventing it', () => {
     const lines = formatUsage({ startedAt: 0, context: { window: 1000000 }, rateLimits: [], cost: { usd: 0.5, hasUnknownPrice: true } })
-    expect(lines).toContain('  Context: not measured yet (1000k window)')
+    expect(lines).toContain('  Context: not measured yet (1M window)')
     expect(lines).toContain('  Cost so far: at least $0.50 (estimate)')
     expect(lines.join('\n')).not.toContain('Prompt cache')
   })

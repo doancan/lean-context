@@ -51,6 +51,8 @@ export function forgetEnabled(): void {
 export async function setEnabled($: EngineInterface, isOn: boolean): Promise<void> {
   await $.store.set(STORE_ENABLED, isOn)
   session.enabled = isOn
+  // Readings were not followed while off, so a queued note may be stale.
+  resetContextGuard()
 }
 
 export function noteReach(change: (current: Reach) => Reach): void {
@@ -157,7 +159,7 @@ export function rememberRun(loop: string, run: LastRun): void {
   session.lastRuns.set(loop, run)
 }
 
-/** Follows the context fill; a level crossed queues its note, a compaction drops a stale one. */
+/** Follows the context fill; a level crossed queues its note, a fill below the re-arm level drops a stale one. */
 export function noteContextFill(percent: number | undefined): void {
   const step = advanceContextGuard(session.contextWarnedAt, percent)
   session.contextWarnedAt = step.warnedAt
@@ -170,4 +172,10 @@ export function takeContextNote(): string | undefined {
   const pending = session.pendingContextNote
   session.pendingContextNote = undefined
   return pending
+}
+
+/** Forgets the levels warned at and any queued note: after a compaction, or when the switch turns. */
+export function resetContextGuard(): void {
+  session.contextWarnedAt = NO_CONTEXT_WARNING
+  session.pendingContextNote = undefined
 }

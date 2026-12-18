@@ -43,6 +43,7 @@ import {
   noteContextFill,
   noteReach,
   readLifetime,
+  resetContextGuard,
   resetLedger,
   restoreLedger,
   session,
@@ -53,13 +54,21 @@ import {
 import { failureSignature, normalizeAction } from './stuck'
 import { formatUsage } from './usage-report'
 
-/** A main-loop Bash or Read result carries the queued context note, once; a subagent's never does. */
+// Who made a tool call: the model's own calls come from the engine; a plugin's
+// own `$.tool.call` never shows the model its context, so it must not take the note.
+const MODEL_CALL_ORIGIN = 'engine'
+
+/** Where the call was made: by the model (engine origin) in the main loop, or elsewhere. */
+type CallSite = { readonly agentId: string | undefined; readonly origin: string }
+
+/** A Bash or Read result of the model's main loop carries the queued context note, once; a subagent's never does. */
 async function withContextNote<T extends string>(
   $: EngineInterface,
   ran: ToolCallResult<T>,
-  agentId: string | undefined,
+  site: CallSite,
 ): Promise<ToolCallResult<T>> {
-  if (ran.deny !== undefined || agentId !== undefined || session.pendingContextNote === undefined) return ran
+  const isModelMainLoop = site.agentId === undefined && site.origin === MODEL_CALL_ORIGIN
+  if (ran.deny !== undefined || !isModelMainLoop || session.pendingContextNote === undefined) return ran
   if (!(await isEnabled($))) return ran
   const contextNote = takeContextNote()
   if (contextNote === undefined) return ran
@@ -188,6 +197,8 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     // The earlier outputs are gone after this, so a repeat is no longer one.
     session.lastRuns.delete(e.agentId ?? MAIN_LOOP)
+    // A queued context note speaks of the fill before the summary.
+    if (e.agentId === undefined) resetContextGuard()
     if (!(await isEnabled($))) return next(e)
     const instructions = [e.instructions, COMPACT_INSTRUCTIONS].filter(Boolean).join('\n\n')
     return next({ ...e, instructions })
@@ -195,12 +206,12 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const isWholeFile = e.offset === undefined && e.limit === undefined && e.pages === undefined && e.allow_large !== true
-    if (!isWholeFile || !(await isEnabled($))) return withContextNote($, await next(e), e.agentId)
+    if (!isWholeFile || !(await isEnabled($))) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
     const outlineText = await outlineFor($, e.file_path).catch(() => undefined)
-    if (outlineText === undefined) return withContextNote($, await next(e), e.agentId)
+    if (outlineText === undefined) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
     const ran = await next({ ...e, offset: 1, limit: OUTLINE_HEAD_LINES })
     if (ran.deny !== undefined || ran.isError === true) return ran
-    return withContextNote($, { ...ran, context: [...(ran.context ?? []), outlineText] }, e.agentId)
+    return withContextNote($, { ...ran, context: [...(ran.context ?? []), outlineText] }, { agentId: e.agentId, origin: next.origin.plugin })
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
@@ -219,8 +230,8 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const isMarkable =
       condensePolicy(e.command) === 'runner' && canMarkExit(e.command, e.run_in_background === true)
-    if (!isMarkable || !(await isEnabled($))) return withContextNote($, await next(e), e.agentId)
-    return withContextNote($, await next({ ...e, command: withExitMarker(e.command) }), e.agentId)
+    if (!isMarkable || !(await isEnabled($))) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
+    return withContextNote($, await next({ ...e, command: withExitMarker(e.command) }), { agentId: e.agentId, origin: next.origin.plugin })
   })
 
   on('tool.run', { tool: 'Edit' }, async ($, e, next) => {

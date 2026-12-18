@@ -11,7 +11,7 @@ export const NO_CONTEXT_WARNING = 0
 // Fill levels (whole percent of the window) that each raise their note once.
 const KEEP_SMALL_AT = 70
 const COMPACTION_NEAR_AT = 85
-// A fill below this means a compaction ran: both notes may be raised again.
+// A fill below this means the context was compacted or cleared: both notes may be raised again.
 const REARM_BELOW = 40
 
 export type ContextStep = { readonly warnedAt: number; readonly note?: string }

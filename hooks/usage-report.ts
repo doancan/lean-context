@@ -5,9 +5,14 @@
 import type { SessionUsage } from 'claude-code'
 
 const TOKENS_PER_K = 1000
+const TOKENS_PER_M = 1000000
+
+function windowSize(tokens: number): string {
+  return tokens >= TOKENS_PER_M ? `${Number((tokens / TOKENS_PER_M).toFixed(1))}M` : `${Math.round(tokens / TOKENS_PER_K)}k`
+}
 
 function contextLine(context: SessionUsage['context']): string {
-  const window = `${Math.round(context.window / TOKENS_PER_K)}k`
+  const window = windowSize(context.window)
   if (context.percent === undefined) return `  Context: not measured yet (${window} window)`
   return `  Context: ${context.percent}% of ${window} tokens`
 }
