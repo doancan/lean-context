@@ -4,7 +4,7 @@
 // keep what it adds small; from 85%, keep the plan and references written so
 // they survive the summary. Never a reason to stop early: auto-compaction
 // exists. Fill is measured against Claude Code's compaction threshold, which
-// can sit far below the model's window (about 367k of a 1M window).
+// can sit far below the model's window.
 // Pure numbers in, text out.
 
 import type { SessionContextBreakdown } from 'claude-code'

@@ -189,13 +189,9 @@ export function resetContextGuard(): void {
  */
 export async function compactionThresholdFor($: EngineInterface, window: number): Promise<number | undefined> {
   if (session.compaction?.window === window) return session.compaction.threshold
-  let threshold: number | undefined
-  try {
-    const { context } = await $.session.usage({ breakdown: 'summary' })
-    threshold = context.breakdown === undefined ? undefined : compactionThreshold(context.breakdown)
-  } catch (error) {
-    $.ui.log(`${PLUGIN_NAME}: the compaction threshold was not available, so the context is not watched: ${String(error)}`)
-  }
+  // A failed read throws to the caller and is not kept, so the next call tries again.
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  const threshold = context.breakdown === undefined ? undefined : compactionThreshold(context.breakdown)
   session.compaction = { window, threshold }
   return threshold
 }
@@ -219,6 +215,6 @@ export async function followContextFill($: EngineInterface): Promise<void> {
   } catch (error) {
     if (session.isFillFailureLogged) return
     session.isFillFailureLogged = true
-    $.ui.log(`${PLUGIN_NAME}: the context fill was not available, so the context is not watched: ${String(error)}`)
+    $.ui.log(`${PLUGIN_NAME}: the context fill or compaction threshold was not available, so the context is not watched for now: ${String(error)}`)
   }
 }

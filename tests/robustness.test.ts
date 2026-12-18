@@ -1,6 +1,5 @@
 import type { EngineInterface, On, ToolCallResult } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
 
 import { MARKER_TAIL_BYTES, READ_CHUNK_BYTES, STORE_ENABLED, STORE_LIFETIME } from '../hooks/config'
 import { PLUGIN_NAME } from '../hooks/name'
@@ -53,14 +52,14 @@ type WorldOptions = {
   isStatusBroken?: boolean
   isInfoBroken?: boolean
   /** Claude Code's session figures; by default a session not measured yet. */
-  usage?: () => unknown
+  usage?: (args: { breakdown?: string }) => unknown
 }
 
 /** The world beneath the plugin, recording what it writes and removes. */
 function world(on: On, options: WorldOptions = {}) {
   const store = versionedStore(on, options.store, { lifetime: options.lifetimeConflicts ?? 0 })
   const usage = options.usage ?? (() => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
-  on('session.usage', () => ({ value: usage() }) as never)
+  on('session.usage', (_, e) => ({ value: usage(e as { breakdown?: string }) }) as never)
   on('ui.status', () => {
     if (options.isStatusBroken) throw new Error('status line gone')
     return { value: undefined } as never
@@ -534,6 +533,24 @@ describe('context guard', () => {
     expect((failed.context ?? []).join('\n')).toContain('75% of the way to auto-compaction')
     isDenied = false
     expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('a threshold that could not be read is tried again at the next call', async ($, on) => {
+    const fill = contextFill()
+    let isBreakdownBroken = true
+    world(on, {
+      usage: args => {
+        if (args.breakdown !== undefined && isBreakdownBroken) throw new Error('breakdown unavailable')
+        return fill.usage()
+      },
+    })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(73)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+    isBreakdownBroken = false
+    const next = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((next.context ?? []).join('\n')).toContain('73% of the way')
   })
 
   test('with auto-compaction off, no note is raised', async ($, on) => {
