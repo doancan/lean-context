@@ -1,0 +1,9 @@
+# Decision records
+
+Each record states a decision, the forces behind it and what it costs. A record is not edited once accepted; a later decision that replaces it says so and links back.
+
+| # | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-measure-context-against-auto-compaction.md) | Measure the context against the auto-compaction threshold, at each call | Accepted |
+| [0002](0002-count-savings-and-extra-output-apart.md) | Count savings and extra output apart, and show no share | Accepted |
+| [0003](0003-draw-the-status-line-in-the-plugin.md) | Draw the status line in the plugin | Accepted |

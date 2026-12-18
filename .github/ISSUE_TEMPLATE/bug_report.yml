@@ -1,0 +1,44 @@
+name: Bug report
+description: Something the plugin does wrong, or a figure it reports that is not true.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+      description: Shown by `claude plugin list`.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: claude-code-version
+    attributes:
+      label: Claude Code version
+      description: Shown by `claude --version`.
+      placeholder: "2.1.351"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options:
+        - Terminal
+        - Desktop app
+        - IDE extension
+        - Non-interactive (claude -p)
+    validations:
+      required: true
+  - type: textarea
+    id: debug-lines
+    attributes:
+      label: Debug lines
+      description: The lines starting with `lean-context:` from `claude --debug`, and the output of `/lean`. Remove anything private first.
+      render: text
