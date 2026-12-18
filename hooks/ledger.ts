@@ -33,7 +33,8 @@ export function ledgerFrom(stored: unknown): Ledger {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   }
   const ledger = Object.fromEntries(LEDGER_FIELDS.map(key => [key, count(key)])) as Ledger
-  if ('charsExtra' in fields) return ledger
+  // Never more extra than was shown: a damaged tally must not inflate the saving.
+  if ('charsExtra' in fields) return { ...ledger, charsExtra: Math.min(ledger.charsExtra, ledger.charsAfter) }
   return { ...ledger, charsExtra: Math.max(0, ledger.charsAfter - ledger.charsBefore) }
 }
 

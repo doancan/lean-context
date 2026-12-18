@@ -49,7 +49,6 @@ type WorldOptions = {
   store?: Record<string, unknown>
   lifetimeConflicts?: number
   hasScratchpad?: boolean
-  isTallyBroken?: boolean
   isInfoBroken?: boolean
   /** Claude Code's session figures; by default a session not measured yet. */
   usage?: (args: { breakdown?: string }) => unknown
@@ -60,14 +59,8 @@ function world(on: On, options: WorldOptions = {}) {
   const store = versionedStore(on, options.store, { lifetime: options.lifetimeConflicts ?? 0 })
   const usage = options.usage ?? (() => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
   on('session.usage', (_, e) => ({ value: usage(e as { breakdown?: string }) }) as never)
-  if (options.isTallyBroken) {
-    on('state.set', () => {
-      throw new Error('state gone')
-    })
-  }
   const logs: string[] = []
   on('ui.log', (_, e) => {
-    if (options.isTallyBroken) throw new Error('transcript gone')
     logs.push(JSON.stringify(e))
     return { value: undefined } as never
   })
@@ -124,15 +117,17 @@ describe('exit status', () => {
   })
 
   test('when the hook fails, a saved failure is still recovered from its tail', async ($, on) => {
-    world(on, { isTallyBroken: true })
+    world(on)
     const whole = new TextEncoder().encode(`${testOutput(4000, [3900])}${exitLine(3)}`)
     serveFile(on, whole)
+    // A result with no stderr makes the shaping hook throw; only the recovery path answers.
     on('tool.run', { tool: 'Bash' }, () => ({
-      result: { stdout: 'preview', stderr: '', interrupted: false, persistedOutputPath: '/saved/out.txt' },
+      result: { stdout: 'preview', interrupted: false, persistedOutputPath: '/saved/out.txt' },
     }) as never)
     const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
     expect(ran.deny !== undefined || ran.isError === true).toBe(true)
-    expect(ran.deny ?? ran.text ?? '').toContain('Exit code 3')
+    // Recovery's own answer: the status read from the tail over Claude Code's preview, not the hook's condensed output.
+    expect((ran.deny ?? ran.text ?? '').replace(/^Error: /, '')).toBe('Exit code 3\npreview')
   })
 
   test('when the hook fails on a pass, the status line is taken out', async ($, on) => {
@@ -382,6 +377,12 @@ describe('tallies', () => {
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
     expect(report).toContain("All sessions: 3 outputs condensed, 1.5k tokens saved, 500 tokens kept past Claude Code's preview, 0 agents routed")
     expect(report).not.toMatch(/added|%/)
+  })
+
+  test('a damaged tally claiming more extra than was shown cannot inflate the saving', async ($, on) => {
+    world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 1, charsBefore: 4000, charsAfter: 4000, charsExtra: 1e9, routedAgents: 0, stuckNudges: 0 } } })
+    const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(report).toContain("All sessions: 1 outputs condensed, 1.0k tokens saved, 1.0k tokens kept past Claude Code's preview")
   })
 
   test('a tally stored before 1.1 that showed more than it cut reads as kept past the preview, not as a saving', async ($, on) => {
