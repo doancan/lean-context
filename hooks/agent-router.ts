@@ -45,6 +45,7 @@ Finish with one report, the only thing your caller reads:
 - Outcome: done / partly done / blocked, in one line.
 - Evidence: file:line references and the commands you ran with their result; no file dumps or long logs.
 - Open issues and anything you could not verify, stated plainly.
+Read narrowly: find the place with grep -n (or Grep) first, then read that range; read a whole large file only when you need all of it.
 Keep it under 300 words unless the task asks for more. Hold the project's quality bar: no shortcuts, no placeholder code.
 If the same action fails the same way twice, change approach instead of retrying.`
 
