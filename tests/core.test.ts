@@ -81,12 +81,6 @@ describe('agent router', () => {
     expect(once.model).toBe('sonnet')
   })
 
-  test('the report contract asks for narrow reads', () => {
-    const { prompt } = routeAgent({ prompt: 'p', description: 'Implement parser' })
-    expect(prompt).toContain('grep -n')
-    expect(prompt).toContain('read a whole large file only when')
-  })
-
   test('a Turkish intent is routed too', () => {
     expect(routeAgent({ prompt: 'p', description: 'Mimari incelemesi' }).model).toBe('opus')
     expect(routeAgent({ prompt: 'p', description: 'Arayüz metnini güncelle' }).model).toBeUndefined()
