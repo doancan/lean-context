@@ -1,0 +1,16 @@
+{
+  "name": "lean-context",
+  "owner": {
+    "name": "Doğancan",
+    "url": "https://github.com/doancan"
+  },
+  "metadata": {
+    "description": "The marketplace for lean-context, a Claude Code plugin."
+  },
+  "plugins": [
+    {
+      "name": "lean-context",
+      "source": "./"
+    }
+  ]
+}

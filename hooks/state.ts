@@ -1,0 +1,153 @@
+// The one home of the plugin's in-memory state. Module variables start over at
+// a hot reload; the session tally is mirrored in `$.state` so it survives one,
+// and the switch and lifetime tally live in `$.store`, shared by sessions.
+
+import type { EngineInterface } from 'claude-code'
+
+import {
+  LIFETIME_WRITE_TRIES,
+  MAX_TRACKED_LOOPS,
+  STORE_ENABLED,
+  STORE_LIFETIME,
+} from './config'
+import { EMPTY_LEDGER, formatStatus, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers } from './ledger'
+import { PLUGIN_NAME } from './name'
+import { EMPTY_REACH, type Reach } from './reach'
+import type { LastRun } from './repeat-guard'
+import { EMPTY_TRACKER, recordAttempt, type StuckTracker } from './stuck'
+
+export const session = {
+  ledger: EMPTY_LEDGER,
+  trackers: new Map<string, StuckTracker>(),
+  /** The last non-read command each loop ran, for the repeat guard. */
+  lastRuns: new Map<string, LastRun>(),
+  logSequence: 0,
+  reach: EMPTY_REACH,
+  /** The one restore of the tally a reload left in `$.state`; every change waits for it. */
+  restoring: undefined as Promise<void> | undefined,
+  /** The switch as last read from the store; undefined until read. */
+  enabled: undefined as boolean | undefined,
+}
+
+// A literal, as `$.state` requires; it must equal PLUGIN_NAME (the engine refuses another plugin's key).
+const LEDGER_REF = { plugin: 'lean-context', key: 'ledger' } as const
+
+/** The switch, read from the store once and then from memory until `forgetEnabled`. */
+export async function isEnabled($: EngineInterface): Promise<boolean> {
+  if (session.enabled === undefined) session.enabled = (await $.store.get(STORE_ENABLED)) !== false
+  return session.enabled
+}
+
+/** Drops the remembered switch, so the next hook reads it again (another session may have turned it). */
+export function forgetEnabled(): void {
+  session.enabled = undefined
+}
+
+export async function setEnabled($: EngineInterface, isOn: boolean): Promise<void> {
+  await $.store.set(STORE_ENABLED, isOn)
+  session.enabled = isOn
+}
+
+export function noteReach(change: (current: Reach) => Reach): void {
+  session.reach = change(session.reach)
+}
+
+/**
+ * Brings back the session tally a hot reload left in `$.state`, once per load,
+ * before the first change: a change written first would overwrite it.
+ */
+export function restoreLedger($: EngineInterface): Promise<void> {
+  session.restoring ??= takeBackLedger($)
+  return session.restoring
+}
+
+async function takeBackLedger($: EngineInterface): Promise<void> {
+  try {
+    const { value } = await $.state.get(LEDGER_REF)
+    session.ledger = mergeLedgers(ledgerFrom(value), session.ledger)
+    $.ui.status(formatStatus(session.ledger))
+  } catch (error) {
+    // Never rejects: this promise is shared by every later change.
+    await Promise.resolve($.ui.log(`${PLUGIN_NAME}: the session tally was not restored: ${String(error)}`)).catch(() => undefined)
+  }
+}
+
+/** Changes the session tally, shows it, and keeps it for a reload. */
+export async function note($: EngineInterface, change: (current: Ledger) => Ledger): Promise<void> {
+  await restoreLedger($)
+  session.ledger = change(session.ledger)
+  $.ui.status(formatStatus(session.ledger))
+  await keepForReload($, session.ledger)
+}
+
+async function keepForReload($: EngineInterface, ledger: Ledger): Promise<boolean> {
+  try {
+    await $.state.set(LEDGER_REF, ledger)
+    return true
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: the session tally could not be kept for a reload: ${String(error)}`)
+    return false
+  }
+}
+
+export async function readLifetime($: EngineInterface): Promise<Ledger> {
+  return ledgerFrom(await $.store.get(STORE_LIFETIME))
+}
+
+/**
+ * Adds this session's tally to the lifetime one. Sessions share the store, so
+ * the write is conditional on the version read and tried again when another
+ * session wrote in between. The copy kept for a reload is cleared first, so a
+ * later reload can never add the same numbers twice; if the lifetime write
+ * does not land, that copy is put back.
+ */
+export async function flushLedger($: EngineInterface): Promise<void> {
+  await restoreLedger($)
+  const pending = session.ledger
+  if (isEmptyLedger(pending)) return
+  if (!(await keepForReload($, EMPTY_LEDGER))) return
+  for (let attempt = 0; attempt < LIFETIME_WRITE_TRIES; attempt++) {
+    const { value, version } = await $.store.get(STORE_LIFETIME, { isVersioned: true })
+    const { isSet } = await $.store.set(STORE_LIFETIME, mergeLedgers(ledgerFrom(value), pending), { ifVersion: version })
+    if (isSet) {
+      session.ledger = EMPTY_LEDGER
+      $.ui.status(undefined)
+      return
+    }
+  }
+  await keepForReload($, pending)
+  $.ui.log(`${PLUGIN_NAME}: the lifetime tally was busy, so this session's numbers were not added to it`)
+}
+
+export async function resetLedger($: EngineInterface): Promise<void> {
+  session.restoring = Promise.resolve()
+  session.ledger = EMPTY_LEDGER
+  $.ui.status(undefined)
+  await keepForReload($, EMPTY_LEDGER)
+}
+
+/** Records one try for the loop it ran in and answers the nudge, if one is due. */
+export async function track(
+  $: EngineInterface,
+  loop: string,
+  action: string,
+  failure: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const verdict = recordAttempt(session.trackers.get(loop) ?? EMPTY_TRACKER, { action, failure })
+  session.trackers.delete(loop)
+  session.trackers.set(loop, verdict.tracker)
+  const oldest = session.trackers.keys().next().value
+  if (session.trackers.size > MAX_TRACKED_LOOPS && oldest !== undefined) session.trackers.delete(oldest)
+  // Past an abort the engine already showed the result as run, so the nudge never reached the model.
+  if (verdict.nudge !== undefined && signal?.aborted !== true) {
+    await note($, current => ({ ...current, stuckNudges: current.stuckNudges + 1 }))
+  }
+  return verdict.nudge
+}
+
+/** Remembers a loop's last run for the repeat guard, within the cap on loops. */
+export function rememberRun(loop: string, run: LastRun): void {
+  if (!session.lastRuns.has(loop) && session.lastRuns.size >= MAX_TRACKED_LOOPS) session.lastRuns.clear()
+  session.lastRuns.set(loop, run)
+}

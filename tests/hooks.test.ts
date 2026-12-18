@@ -1,0 +1,359 @@
+import type { On } from 'claude-code'
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+
+import { REPORT_CONTRACT_MARK } from '../hooks/agent-router'
+import { EXIT_MARKER_SUFFIX } from '../hooks/exit-marker'
+import { PLUGIN_NAME } from '../hooks/name'
+import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, stdoutOf, testOutput } from './helpers'
+
+/** The world beneath the plugin: a store, a scratchpad, a recorded disk. */
+function world(on: On, options: { isWriteRefused?: boolean; isInfoBroken?: boolean; store?: Record<string, unknown> } = {}) {
+  mock.store(on, options.store)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.log', () => ({ value: undefined }) as never)
+  const files = new Map<string, string>()
+  on('session.info', () => {
+    if (options.isInfoBroken) throw new Error('host gone')
+    return { value: { transcriptPath: '', scratchpadDir: SCRATCH } } as never
+  })
+  on('session.id', () => ({ value: 'session-1' }) as never)
+  on('fs.write', (_, e) => {
+    if (options.isWriteRefused) throw new Error('EACCES')
+    const { path, text: data } = e as unknown as { path: string; text: string }
+    files.set(path, data)
+    return { value: undefined } as never
+  })
+  return files
+}
+
+/** Answers Bash as a shell would: a marked command's stdout ends with its status line. */
+function answerBash(on: On, answer: () => unknown) {
+  on('tool.run', { tool: 'Bash' }, (_, e) => {
+    const answered = answer() as { result?: { stdout?: string }; isError?: boolean }
+    const isMarked = e.command.endsWith(EXIT_MARKER_SUFFIX)
+    const isBackground = (answered.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId !== undefined
+    if (!isMarked || isBackground || answered.isError === true || answered.result?.stdout === undefined) return answered as never
+    return { ...answered, result: { ...answered.result, stdout: `${answered.result.stdout}${exitLine(0)}` } } as never
+  })
+}
+
+describe('Bash output', () => {
+  test('a short output is left untouched', async ($, on) => {
+    world(on)
+    answerBash(on, () => ({ result: { stdout: 'ok\n', stderr: '', interrupted: false } }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((ran.result as { stdout: string }).stdout).toBe('ok\n')
+    expect(ran.deny).toBeUndefined()
+  })
+
+  test('a long test run keeps every failure, head and tail, and stores the whole log', async ($, on) => {
+    const files = world(on)
+    const stdout = testOutput(400, [120, 250])
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'cd app && npm test' })
+    const shown = (ran.result as { stdout: string }).stdout
+    expect(shown).toContain('FAIL src/widget.test.ts > renders 120')
+    expect(shown).toContain('FAIL src/widget.test.ts > renders 250')
+    expect(shown).toContain('case 0 passes')
+    expect(shown).toContain('case 399 passes')
+    expect(shown).toMatch(new RegExp(`${LOG_DIR}/bash-[\\w-]+\\.log`))
+    expect(shown.length).toBeLessThan(stdout.length / 2)
+    expect([...files.values()]).toContain(stdout)
+  })
+
+  test('output asked for as content is left whole', async ($, on) => {
+    world(on)
+    const stdout = testOutput(400)
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    for (const command of ['cat build.log', 'npm test 2>&1 | tail -400', 'git diff HEAD~3']) {
+      const ran = await $.tool.call({ tool: 'Bash', command })
+      expect((ran.result as { stdout: string }).stdout).toBe(stdout)
+    }
+  })
+
+  test('the output stays whole when the full log cannot be kept', async ($, on) => {
+    world(on, { isWriteRefused: true })
+    const stdout = testOutput(400, [10])
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((ran.result as { stdout: string }).stdout).toBe(stdout)
+  })
+
+  test('a background command is not condensed, and a marked one is told where its status is', async ($, on) => {
+    world(on)
+    const stdout = testOutput(400)
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false, backgroundTaskId: 'b1' } }))
+    const marked = (await $.tool.call({ tool: 'Bash', command: 'npm run dev' })).result as { stdout: string }
+    expect(marked.stdout.startsWith(stdout)).toBe(true)
+    expect(marked.stdout).toContain(STATUS_LINE_HINT)
+    const plain = (await $.tool.call({ tool: 'Bash', command: 'some-server --port 3000' })).result as { stdout: string }
+    expect(plain.stdout).toBe(stdout)
+  })
+
+  test('a failed long run stays an error and is condensed', async ($, on) => {
+    world(on)
+    const text = `Exit code 1\n${testOutput(400, [300])}`
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    const reason = ran.deny ?? ran.text ?? ''
+    expect(ran.deny !== undefined || ran.isError === true).toBe(true)
+    expect(reason).toContain('Exit code 1')
+    expect(reason).toContain('renders 300')
+    expect(reason.length).toBeLessThan(text.length / 2)
+  })
+
+  test('when switched off nothing is condensed', async ($, on) => {
+    world(on, { store: { enabled: false } })
+    const stdout = testOutput(400)
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((ran.result as { stdout: string }).stdout).toBe(stdout)
+  })
+
+  test('a read of a saved failed log is not mistaken for a failure', async ($, on) => {
+    world(on)
+    const stdout = `${testOutput(200, [50])}${exitLine(1)}`
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout, stderr: '', interrupted: false } }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: "sed -n '1,$p' /saved/out.txt" })
+    expect(ran.deny).toBeUndefined()
+    expect((ran.result as { stdout: string }).stdout).toBe(stdout)
+  })
+})
+
+describe('exit marker', () => {
+  test('a runner command is marked, and a failure past Claude Code\'s cut keeps its error status', async ($, on) => {
+    world(on)
+    const commands: string[] = []
+    const stdout = `${testOutput(3000, [1500])}${exitLine(1)}`
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      commands.push(e.command)
+      return { result: { stdout, stderr: '', interrupted: false } } as never
+    })
+    const ran = await $.tool.call({ tool: 'Bash', command: 'pytest -q' })
+    const reason = ran.deny ?? ran.text ?? ''
+    expect(commands[0]).toBe(`pytest -q${EXIT_MARKER_SUFFIX}`)
+    expect(ran.deny !== undefined || ran.isError === true).toBe(true)
+    expect(reason.startsWith('Exit code 1')).toBe(true)
+    expect(reason).toContain('renders 1500')
+    expect(reason).not.toContain(STATUS_LINE_START)
+  })
+
+  test('a passing marked run loses the marker and keeps its output', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: `all good${exitLine(0)}`, stderr: '', interrupted: false } }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'make check' })
+    expect((ran.result as { stdout: string }).stdout).toBe('all good')
+  })
+
+  test('content reads and background runs are not marked', async ($, on) => {
+    world(on)
+    const commands: string[] = []
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      commands.push(e.command)
+      return { result: { stdout: 'x', stderr: '', interrupted: false } } as never
+    })
+    await $.tool.call({ tool: 'Bash', command: 'cat a.txt' })
+    await $.tool.call({ tool: 'Bash', command: 'npm run dev &' })
+    await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true })
+    expect(commands).toEqual(['cat a.txt', 'npm run dev &', 'npm run dev'])
+  })
+
+  test('a saved oversized output is read whole from Claude Code\'s file', async ($, on) => {
+    world(on)
+    const whole = `${testOutput(4000, [3500])}${exitLine(0)}`
+    const bytes = new TextEncoder().encode(whole)
+    on('fs.read', (_, e) => {
+      const { offset = 0, length = bytes.length, as } = e as unknown as { offset?: number; length?: number; as?: string }
+      const range = bytes.slice(offset, offset + length)
+      if (as === 'bytes') return { value: { base64: btoa(String.fromCharCode(...range)) } } as never
+      return { value: new TextDecoder().decode(range) } as never
+    })
+    on('tool.run', { tool: 'Bash' }, () => ({
+      result: {
+        stdout: whole.slice(0, 30_000), stderr: '', interrupted: false,
+        persistedOutputPath: '/saved/out.txt', persistedOutputSize: new TextEncoder().encode(whole).length,
+      },
+    }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    const shown = (ran.result as { stdout: string; persistedOutputPath?: string })
+    expect(shown.stdout).toContain('renders 3500')
+    expect(shown.stdout).toContain('/saved/out.txt')
+    expect(shown.persistedOutputPath).toBeUndefined()
+  })
+
+  test('a marked command whose status line is missing is reported as unknown, never as a pass', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: testOutput(300), stderr: '', interrupted: false } }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((ran.result as { stdout: string }).stdout).toContain('exit status of this command is unknown')
+  })
+
+  test('a failure the marker records survives a hook that throws', async ($, on) => {
+    world(on, { isInfoBroken: true })
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: `${testOutput(300, [10])}${exitLine(2)}`, stderr: '', interrupted: false } }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect(ran.deny !== undefined || ran.isError === true).toBe(true)
+    expect(ran.deny ?? ran.text ?? '').toContain('Exit code 2')
+  })
+
+  test('a marked command moved to the background tells the model where its status is', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b7', timedOutAfterMs: 120000 } }) as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'cargo test' })
+    expect(stdoutOf(ran)).toContain(STATUS_LINE_HINT)
+  })
+})
+
+describe('loop guard', () => {
+  test('the third identical failure carries a nudge, the first two do not', async ($, on) => {
+    world(on)
+    const text = 'Exit code 1\nError: Cannot find module ./config'
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    const reasons: string[] = []
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ran = await $.tool.call({ tool: 'Bash', command: 'node server.js' })
+      reasons.push(ran.deny ?? ran.text ?? '')
+    }
+    expect(reasons[0]).not.toContain(PLUGIN_NAME)
+    expect(reasons[1]).not.toContain(PLUGIN_NAME)
+    expect(reasons[2]).toContain('failed 3 times in a row')
+  })
+
+  test('a success in between resets the count', async ($, on) => {
+    world(on)
+    let isFailing = true
+    const text = 'Exit code 1\nError: boom'
+    answerBash(on, () => (isFailing ? { isError: true, result: text, text } : { result: { stdout: 'ok', stderr: '', interrupted: false } }))
+    const reasons: string[] = []
+    for (const failing of [true, true, false, true]) {
+      isFailing = failing
+      const ran = await $.tool.call({ tool: 'Bash', command: 'make' })
+      reasons.push(ran.deny ?? ran.text ?? '')
+    }
+    expect(reasons.join('\n')).not.toContain('failed 3 times')
+  })
+
+  test('three different failing edits of one file are not a loop', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Edit' }, () => ({ isError: true, result: 'String to replace not found', text: 'String to replace not found' }) as never)
+    const texts: string[] = []
+    for (const old of ['a', 'b', 'c']) {
+      const ran = await $.tool.call({ tool: 'Edit', file_path: '/x.ts', old_string: old, new_string: 'z' } as never)
+      texts.push(ran.deny ?? ran.text ?? '')
+    }
+    expect(texts.join('\n')).not.toContain('failed 3 times')
+  })
+})
+
+describe('Agent routing', () => {
+  async function route($: Engine, on: On, input: Record<string, unknown>) {
+    world(on)
+    const seen: Array<Record<string, unknown>> = []
+    on('tool.run', { tool: 'Agent' }, (_, e) => {
+      seen.push(e as unknown as Record<string, unknown>)
+      return { result: { status: 'completed', content: [] } } as never
+    })
+    await $.tool.call({ tool: 'Agent', description: 'task', prompt: 'do it', ...input } as never)
+    return seen[0] ?? {}
+  }
+
+  test('a search agent with no model goes to haiku and gets the report contract', async ($, on) => {
+    const seen = await route($, on, { description: 'Find config loaders' })
+    expect(seen.model).toBe('haiku')
+    expect(String(seen.prompt)).toContain(REPORT_CONTRACT_MARK)
+  })
+
+  test('an architecture task goes to opus', async ($, on) => {
+    const seen = await route($, on, { description: 'Review the architecture' })
+    expect(seen.model).toBe('opus')
+  })
+
+  test('an explicit model is never changed', async ($, on) => {
+    const seen = await route($, on, { subagent_type: 'Explore', model: 'sonnet' })
+    expect(seen.model).toBe('sonnet')
+  })
+
+  test('typed agents keep their model, a find-and-fix task is not a lookup', async ($, on) => {
+    world(on)
+    const seen: Array<Record<string, unknown>> = []
+    on('tool.run', { tool: 'Agent' }, (_, e) => {
+      seen.push(e as unknown as Record<string, unknown>)
+      return { result: { status: 'completed', content: [] } } as never
+    })
+    await $.tool.call({ tool: 'Agent', description: 'Review the change', prompt: 'p', subagent_type: 'feature-dev:code-reviewer' } as never)
+    await $.tool.call({ tool: 'Agent', description: 'Find and fix login bug', prompt: 'p' } as never)
+    expect(seen[0]?.model).toBeUndefined()
+    expect(seen[1]?.model).toBe('sonnet')
+  })
+})
+
+describe('repeat guard', () => {
+  test('a re-run with the same long output gets a pointer, an edit in between clears it', async ($, on) => {
+    world(on)
+    answerBash(on, () => ({ result: { stdout: testOutput(400, [7]), stderr: '', interrupted: false } }))
+    on('tool.run', { tool: 'Edit' }, () => ({ result: { filePath: '/x.ts' } }) as never)
+    const first = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    const second = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.tool.call({ tool: 'Edit', file_path: '/x.ts', old_string: 'a', new_string: 'b' } as never)
+    const third = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect(stdoutOf(first)).toContain('renders 7')
+    expect(stdoutOf(second)).toContain('byte-for-byte identical')
+    expect(stdoutOf(third)).toContain('renders 7')
+  })
+
+  test('a sed -i between two runs clears the repeat memory', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      if (e.command.startsWith('sed')) return { result: { stdout: '', stderr: '', interrupted: false } } as never
+      return { result: { stdout: `${testOutput(400, [7])}${exitLine(0)}`, stderr: '', interrupted: false } } as never
+    })
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.tool.call({ tool: 'Bash', command: "sed -i '' 's/a/b/' src/x.ts" })
+    const third = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect(stdoutOf(third)).toContain('renders 7')
+  })
+
+  test('a new prompt clears the repeat memory', async ($, on) => {
+    world(on)
+    answerBash(on, () => ({ result: { stdout: testOutput(400, [7]), stderr: '', interrupted: false } }))
+    on('prompt.submit', (_, e) => ({ ...(e as object), isSubmitted: true }) as never)
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.prompt.submit({ text: 'I changed the config, try again' } as never).catch(() => undefined)
+    const second = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect(stdoutOf(second)).toContain('renders 7')
+  })
+})
+
+describe('read outline', () => {
+  test('a whole read of a long source file shows its head and an outline', async ($, on) => {
+    world(on)
+    const source = Array.from({ length: 900 }, (_, i) => (i % 100 === 0 ? `export function f${i}() {` : `  const v${i} = ${i} // padding padding`)).join('\n')
+    on('fs.stat', () => ({ value: { kind: 'file', size: source.length } }) as never)
+    on('fs.read', () => ({ value: source }) as never)
+    const reads: Array<Record<string, unknown>> = []
+    on('tool.run', { tool: 'Read' }, (_, e) => {
+      reads.push(e as unknown as Record<string, unknown>)
+      return { result: { type: 'text', file: { filePath: '/big.ts', content: 'head', numLines: 250, startLine: 1, totalLines: 900 } } } as never
+    })
+    const ran = await $.tool.call({ tool: 'Read', file_path: '/big.ts' })
+    expect(reads[0]?.limit).toBe(250)
+    expect((ran.context ?? []).join('\n')).toContain('801  export function f800() {')
+    await $.tool.call({ tool: 'Read', file_path: '/big.ts', offset: 300, limit: 50 })
+    expect(reads[1]?.limit).toBe(50)
+  })
+})
+
+describe('compaction', () => {
+  test('a compaction carries the keep-list to the summarizer', async ($, on) => {
+    world(on)
+    const told: string[] = []
+    on('session.compact', (_, e) => {
+      told.push(String((e as { instructions?: string }).instructions))
+      return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } as never
+    })
+    await $.session.compact({ trigger: 'manual', instructions: 'focus on auth', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never).catch(() => undefined)
+    expect(told[0] ?? '').toContain('focus on auth')
+    expect(told[0] ?? '').toContain(`${PLUGIN_NAME}: keep`)
+  })
+})

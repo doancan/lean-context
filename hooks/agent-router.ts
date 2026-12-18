@@ -1,0 +1,69 @@
+// Routes a subagent to a model that fits its task when the caller left the
+// model open, and gives every subagent a reporting contract so its handoff
+// is short, verifiable and complete. An explicit model is never changed.
+
+import { PLUGIN_NAME } from './name'
+
+
+
+export type AgentModel = 'haiku' | 'sonnet' | 'opus'
+
+export type AgentRequest = {
+  readonly prompt: string
+  readonly description: string
+  readonly subagentType?: string
+  readonly model?: string
+}
+
+export type AgentRoute = {
+  /** Absent when the request already chose, or nothing clearly fits. */
+  readonly model?: AgentModel
+  readonly prompt: string
+}
+
+// Judgment-heavy work: getting it wrong costs more than the model does.
+const HARD_WORK =
+  /\b(hard to reproduce|intermittent|architect\w*|design|plan|security|vulnerab\w*|audit|root cause|race condition|deadlock|flaky|hard bug|debug\w*|review|migration|concurren\w*|refactor\w* across|trade-?offs?)\b|mimari|tasarım|güvenlik|denetim|kök neden|hata avı|incele/i
+
+// Lookup work: breadth, not depth.
+const LOOKUP_WORK =
+  /\b(find|search|locate|list|inventory|grep|scan|where is|which files|enumerate|count|summari[sz]e (?:the )?(?:logs?|output))\b|listele|envanter|dosya tara/i
+
+// Well-specified building work.
+const BUILD_WORK =
+  /\b(implement|write (?:the )?tests?|add (?:a |the )?tests?|fix\b|apply (?:the|these)|wire up|rename)\b|\buygula\b|test yaz|düzelt/i
+
+// Agent types with no model of their own, which follow the caller's choice.
+const UNTYPED_AGENTS = new Set(['', 'general-purpose', 'claude'])
+
+export const REPORT_CONTRACT_MARK = `[${PLUGIN_NAME} report contract]`
+
+const REPORT_CONTRACT = `
+
+${REPORT_CONTRACT_MARK}
+Finish with one report, the only thing your caller reads:
+- Outcome: done / partly done / blocked, in one line.
+- Evidence: file:line references and the commands you ran with their result; no file dumps or long logs.
+- Open issues and anything you could not verify, stated plainly.
+Keep it under 300 words unless the task asks for more. Hold the project's quality bar: no shortcuts, no placeholder code.
+If the same action fails the same way twice, change approach instead of retrying.`
+
+export function routeAgent(request: AgentRequest): AgentRoute {
+  const prompt = request.prompt.includes(REPORT_CONTRACT_MARK)
+    ? request.prompt
+    : request.prompt + REPORT_CONTRACT
+  const model = request.model === undefined ? chooseModel(request) : undefined
+  return model === undefined ? { prompt } : { model, prompt }
+}
+
+function chooseModel(request: AgentRequest): AgentModel | undefined {
+  // A typed agent's definition chose its model; routing it could change a reviewer's.
+  if (!UNTYPED_AGENTS.has(request.subagentType ?? '')) return undefined
+  // The short description states the task's intent; the prompt is mostly context.
+  const intent = request.description
+  // Strongest need first: a task that finds and fixes is a fix, never a lookup.
+  if (HARD_WORK.test(intent)) return 'opus'
+  if (BUILD_WORK.test(intent)) return 'sonnet'
+  if (LOOKUP_WORK.test(intent)) return 'haiku'
+  return undefined
+}
