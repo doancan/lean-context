@@ -18,12 +18,8 @@ out the ones it has nothing for:
 
 ### Added
 
-- Context guard: one note when the main conversation's context passes 70% (keep reads narrow, delegate wide searches) and one past 85% (keep the plan and references written down before compaction). Both re-arm after a compaction.
-- `/lean` shows Claude Code's own figures for the session: context fill, cost estimate, prompt cache state and the last cache-miss causes.
-
-### Changed
-
-- The subagent report contract asks for narrow reads: locate with `grep -n` first, read the range, and read a whole large file only when all of it is needed.
+- Context guard: one note when the main conversation passes 70% of the way to Claude Code's auto-compaction threshold (keep reads narrow, delegate wide searches) and one past 85% (keep the plan and references written down before compaction). Both re-arm after a compaction.
+- `/lean` shows Claude Code's own figures for the session: tokens and how far they are toward auto-compaction, cost estimate, prompt cache state and the last cache-miss causes.
 
 ## [1.0.0] - 2026-12-18
 
