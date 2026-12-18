@@ -4,9 +4,11 @@ import { routeAgent } from '../hooks/agent-router'
 import { condensePolicy } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
+import { advanceContextGuard, NO_CONTEXT_WARNING } from '../hooks/context-guard'
 import { canMarkExit, readExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
 import { checkRepeat } from '../hooks/repeat-guard'
+import { formatUsage } from '../hooks/usage-report'
 import { EMPTY_TRACKER, failureSignature, recordAttempt } from '../hooks/stuck'
 import { exitLine } from './helpers'
 
@@ -209,5 +211,56 @@ describe('read outline', () => {
     expect(outline('# Title\ntext\n## Part', 'doc.md')).toContain('3  ## Part')
     expect(isOutlineable('data.json')).toBe(false)
     expect(isOutlineable('src/app.swift')).toBe(true)
+  })
+})
+
+describe('context guard', () => {
+  const step = (warnedAt: number, percent: number | undefined) => advanceContextGuard(warnedAt, percent)
+
+  test('warns once as the context crosses 70% and once at 85%', () => {
+    expect(step(NO_CONTEXT_WARNING, 50).note).toBeUndefined()
+    const at72 = step(NO_CONTEXT_WARNING, 72)
+    expect(at72.note).toContain('72% full')
+    expect(step(at72.warnedAt, 78).note).toBeUndefined()
+    const at86 = step(at72.warnedAt, 86)
+    expect(at86.note).toContain('compacted soon')
+    expect(step(at86.warnedAt, 93).note).toBeUndefined()
+  })
+
+  test('a jump past both levels gives only the later note, and a compaction re-arms both', () => {
+    const jump = step(NO_CONTEXT_WARNING, 91)
+    expect(jump.note).toContain('compacted soon')
+    expect(step(jump.warnedAt, 55).warnedAt).toBe(jump.warnedAt)
+    const compacted = step(jump.warnedAt, 22)
+    expect(compacted.warnedAt).toBe(NO_CONTEXT_WARNING)
+    expect(step(compacted.warnedAt, 71).note).toContain('71% full')
+  })
+
+  test('an unmeasured context changes nothing, and no note tells the model to stop', () => {
+    expect(step(70, undefined)).toEqual({ warnedAt: 70 })
+    for (const percent of [72, 88]) expect(step(NO_CONTEXT_WARNING, percent).note).not.toMatch(/wrap up|stop|finish/i)
+  })
+})
+
+describe('usage report', () => {
+  test('shows Claude Code figures, labelled as such', () => {
+    const lines = formatUsage({
+      startedAt: 0,
+      context: { tokens: 144000, window: 200000, percent: 72 },
+      rateLimits: [],
+      cost: { usd: 1.234 },
+      promptCache: { isWarm: true, ttl: '1h', lastMissCauses: ['ttl_expired_5m', 'tools_changed'] },
+    })
+    expect(lines.join('\n')).toContain("Claude Code's figures")
+    expect(lines).toContain('  Context: 72% of 200k tokens')
+    expect(lines).toContain('  Cost so far: $1.23 (estimate)')
+    expect(lines).toContain('  Prompt cache: warm, 1h TTL; last misses: ttl_expired_5m, tools_changed')
+  })
+
+  test('says what is not known yet rather than inventing it', () => {
+    const lines = formatUsage({ startedAt: 0, context: { window: 1000000 }, rateLimits: [], cost: { usd: 0.5, hasUnknownPrice: true } })
+    expect(lines).toContain('  Context: not measured yet (1000k window)')
+    expect(lines).toContain('  Cost so far: at least $0.50 (estimate)')
+    expect(lines.join('\n')).not.toContain('Prompt cache')
   })
 })

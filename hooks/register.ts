@@ -1,7 +1,7 @@
 // Wiring only: which event each part of the plugin hooks, and in what order.
 // The behaviour lives in the modules it imports.
 
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, ToolCallResult } from 'claude-code'
 
 import { routeAgent } from './agent-router'
 import { shapeBashRun } from './bash-pipeline'
@@ -40,15 +40,41 @@ import {
   forgetEnabled,
   isEnabled,
   note,
+  noteContextFill,
   noteReach,
   readLifetime,
   resetLedger,
   restoreLedger,
   session,
   setEnabled,
+  takeContextNote,
   track,
 } from './state'
 import { failureSignature, normalizeAction } from './stuck'
+import { formatUsage } from './usage-report'
+
+/** A main-loop Bash or Read result carries the queued context note, once; a subagent's never does. */
+async function withContextNote<T extends string>(
+  $: EngineInterface,
+  ran: ToolCallResult<T>,
+  agentId: string | undefined,
+): Promise<ToolCallResult<T>> {
+  if (ran.deny !== undefined || agentId !== undefined || session.pendingContextNote === undefined) return ran
+  if (!(await isEnabled($))) return ran
+  const contextNote = takeContextNote()
+  if (contextNote === undefined) return ran
+  return { ...ran, context: [...(ran.context ?? []), contextNote] }
+}
+
+/** Claude Code's session figures for `/lean`; none when the host cannot give them. */
+async function usageLines($: EngineInterface): Promise<string[]> {
+  try {
+    return formatUsage(await $.session.usage())
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: the session figures were not available: ${String(error)}`)
+    return []
+  }
+}
 
 /** The outline note for a whole-file Read worth one, else undefined. */
 async function outlineFor($: EngineInterface, path: string): Promise<string | undefined> {
@@ -75,7 +101,7 @@ async function runCommand($: EngineInterface, args: string): Promise<{ text: str
   const isOn = await isEnabled($)
   // Off, the prompt-side parts stand down on purpose, so whether they were reached says nothing.
   const report = formatReport(session.ledger, lifetime, isOn, isOn ? formatReach(session.reach) : [])
-  return { text: report, isTextDisplayOnly: true }
+  return { text: [report, ...(await usageLines($))].join('\n'), isTextDisplayOnly: true }
 }
 
 /** Housekeeping that must never stop a session from starting: each part logs its own failure. */
@@ -153,6 +179,12 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Fires after each main-thread turn; the note waits for the next main-loop Bash or Read result.
+  on('session.measure', async ($, e, next) => {
+    if (e.changed.includes('context') && (await isEnabled($))) noteContextFill(e.context.percent)
+    return next(e)
+  })
+
   on('session.compact', async ($, e, next) => {
     // The earlier outputs are gone after this, so a repeat is no longer one.
     session.lastRuns.delete(e.agentId ?? MAIN_LOOP)
@@ -163,12 +195,12 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const isWholeFile = e.offset === undefined && e.limit === undefined && e.pages === undefined && e.allow_large !== true
-    if (!isWholeFile || !(await isEnabled($))) return next(e)
+    if (!isWholeFile || !(await isEnabled($))) return withContextNote($, await next(e), e.agentId)
     const outlineText = await outlineFor($, e.file_path).catch(() => undefined)
-    if (outlineText === undefined) return next(e)
+    if (outlineText === undefined) return withContextNote($, await next(e), e.agentId)
     const ran = await next({ ...e, offset: 1, limit: OUTLINE_HEAD_LINES })
     if (ran.deny !== undefined || ran.isError === true) return ran
-    return { ...ran, context: [...(ran.context ?? []), outlineText] }
+    return withContextNote($, { ...ran, context: [...(ran.context ?? []), outlineText] }, e.agentId)
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
@@ -187,8 +219,8 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const isMarkable =
       condensePolicy(e.command) === 'runner' && canMarkExit(e.command, e.run_in_background === true)
-    if (!isMarkable || !(await isEnabled($))) return next(e)
-    return next({ ...e, command: withExitMarker(e.command) })
+    if (!isMarkable || !(await isEnabled($))) return withContextNote($, await next(e), e.agentId)
+    return withContextNote($, await next({ ...e, command: withExitMarker(e.command) }), e.agentId)
   })
 
   on('tool.run', { tool: 'Edit' }, async ($, e, next) => {

@@ -10,6 +10,7 @@ import {
   STORE_ENABLED,
   STORE_LIFETIME,
 } from './config'
+import { advanceContextGuard, NO_CONTEXT_WARNING } from './context-guard'
 import { EMPTY_LEDGER, formatStatus, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { EMPTY_REACH, type Reach } from './reach'
@@ -27,6 +28,10 @@ export const session = {
   restoring: undefined as Promise<void> | undefined,
   /** The switch as last read from the store; undefined until read. */
   enabled: undefined as boolean | undefined,
+  /** The context level last warned at (see context-guard). */
+  contextWarnedAt: NO_CONTEXT_WARNING,
+  /** A context note waiting for the next main-loop Bash or Read result. */
+  pendingContextNote: undefined as string | undefined,
 }
 
 // A literal, as `$.state` requires; it must equal PLUGIN_NAME (the engine refuses another plugin's key).
@@ -150,4 +155,19 @@ export async function track(
 export function rememberRun(loop: string, run: LastRun): void {
   if (!session.lastRuns.has(loop) && session.lastRuns.size >= MAX_TRACKED_LOOPS) session.lastRuns.clear()
   session.lastRuns.set(loop, run)
+}
+
+/** Follows the context fill; a level crossed queues its note, a compaction drops a stale one. */
+export function noteContextFill(percent: number | undefined): void {
+  const step = advanceContextGuard(session.contextWarnedAt, percent)
+  session.contextWarnedAt = step.warnedAt
+  if (step.note !== undefined) session.pendingContextNote = step.note
+  else if (step.warnedAt === NO_CONTEXT_WARNING) session.pendingContextNote = undefined
+}
+
+/** The queued context note, handed out once. */
+export function takeContextNote(): string | undefined {
+  const pending = session.pendingContextNote
+  session.pendingContextNote = undefined
+  return pending
 }

@@ -1,5 +1,6 @@
 import type { EngineInterface, On, ToolCallResult } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import { MARKER_TAIL_BYTES, READ_CHUNK_BYTES, STORE_ENABLED, STORE_LIFETIME } from '../hooks/config'
 import { PLUGIN_NAME } from '../hooks/name'
@@ -443,5 +444,66 @@ describe('Read outline bounds', () => {
     await $.tool.call({ tool: 'Read', file_path: '/small.ts' })
     await $.tool.call({ tool: 'Read', file_path: '/big.log' })
     expect(reads.map(read => read.limit)).toEqual([undefined, undefined])
+  })
+})
+
+describe('context guard', () => {
+  const measure = ($: Engine, percent: number) =>
+    $.session.measure({ context: { tokens: percent * 2000, window: 200000, percent }, rateLimits: [], changed: ['context'] } as never)
+
+  test('the note rides on the next main-loop result once, never on a subagent one', async ($, on) => {
+    world(on)
+    on('session.measure', (_, e) => ({ changed: e.changed }))
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    await measure($, 10)
+    await measure($, 73)
+    const subagent = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'agent-1' } as never)
+    expect(subagent.context ?? []).toEqual([])
+    const first = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((first.context ?? []).join('\n')).toContain('73% full')
+    const second = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(second.context ?? []).toEqual([])
+  })
+
+  test('a compaction drops a note not yet delivered; a Read result can carry one too', async ($, on) => {
+    world(on)
+    on('session.measure', (_, e) => ({ changed: e.changed }))
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    on('fs.stat', () => ({ value: { kind: 'file', size: 10 } }) as never)
+    on('tool.run', { tool: 'Read' }, () =>
+      ({ result: { type: 'text', file: { filePath: '/a.ts', content: 'x', numLines: 1, startLine: 1, totalLines: 1 } } }) as never)
+    await measure($, 10)
+    await measure($, 74)
+    await measure($, 25)
+    const afterCompaction = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(afterCompaction.context ?? []).toEqual([])
+    await measure($, 88)
+    const read = await $.tool.call({ tool: 'Read', file_path: '/a.ts' })
+    expect((read.context ?? []).join('\n')).toContain('compacted soon')
+  })
+
+  test('off, the context is not watched', async ($, on) => {
+    world(on, { store: { [STORE_ENABLED]: false } })
+    on('session.measure', (_, e) => ({ changed: e.changed }))
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    await measure($, 10)
+    await measure($, 90)
+    const ran = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(ran.context ?? []).toEqual([])
+  })
+
+  test('/lean shows the session figures, and a host without them still gets the report', async ($, on) => {
+    world(on)
+    let isUsageBroken = false
+    on('session.usage', () => {
+      if (isUsageBroken) throw new Error('no usage here')
+      return { value: { startedAt: 0, context: { tokens: 90000, window: 200000, percent: 45 }, rateLimits: [], cost: { usd: 2 } } } as never
+    })
+    const report = async () => String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(await report()).toContain('Context: 45% of 200k tokens')
+    isUsageBroken = true
+    const fallback = await report()
+    expect(fallback).toContain('This session:')
+    expect(fallback).not.toContain('Context:')
   })
 })
