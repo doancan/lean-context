@@ -10,8 +10,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request replaces its running check; runs on main,
+  # the weekly run included, always finish.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -39,6 +41,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the README states the minimum version
+        if: matrix.claude-code == 'minimum'
+        run: |
+          grep -qF "Requires Claude Code $CLAUDE_CODE_MINIMUM or later" README.md || {
+            echo "::error file=README.md::The README must say 'Requires Claude Code $CLAUDE_CODE_MINIMUM or later', the minimum CI tests."
+            exit 1
+          }
+
       - name: Choose the Claude Code version
         id: version
         env:
@@ -52,6 +62,7 @@ jobs:
           else
             version=$CLAUDE_CODE_CURRENT
           fi
+          [ -n "$version" ] || { echo "::error::No Claude Code version to test against"; exit 1; }
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: Cache Claude Code
@@ -73,7 +84,8 @@ jobs:
           "$RUNNER_TEMP/claude-code/node_modules/.bin/claude" --version
 
       # Manifests, hooks and a full type-check of hooks/, tests/ and types/;
-      # warnings fail the build.
+      # with --strict a type error or a validator warning fails the build.
+      # (The plugin-directory catalog checks it prints are advisory.)
       - name: Validate
         run: claude plugin validate --strict .
 
