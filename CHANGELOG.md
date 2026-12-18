@@ -16,6 +16,8 @@ out the ones it has nothing for:
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
 ### Added
 
 - Context guard: one note when the main conversation passes 70% of the way to Claude Code's auto-compaction threshold (keep reads narrow, delegate wide searches) and one past 85% (keep the plan and references written down before compaction). Both re-arm after a compaction.
@@ -55,5 +57,6 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/doancan/lean-context/releases/tag/v1.0.0

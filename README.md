@@ -17,7 +17,7 @@ Measured on three real projects (a Rust workspace, a TypeScript API and a React 
 | TypeScript API | −34.2% | −30.9% |
 | **Total** | **−33.0%** | **−29.4%** |
 
-Every run in both arms fixed the bug, passed the project's own check and left the tests untouched. Your results depend on how much of your session is command output. The method and every run's raw numbers are in [docs/benchmark.md](docs/benchmark.md).
+Every run in both arms fixed the bug, passed the project's own check and left the tests untouched. Your results depend on how much of your session is command output. The method and every run's raw numbers are in [docs/benchmark.md](docs/benchmark.md). These results were measured with 1.0.0; 1.1.0 adds no new saving claim, and a wider benchmark of it is in progress.
 
 ## Install
 
