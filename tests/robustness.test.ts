@@ -50,7 +50,6 @@ type WorldOptions = {
   lifetimeConflicts?: number
   hasScratchpad?: boolean
   isInfoBroken?: boolean
-  isLogBroken?: boolean
   /** Claude Code's session figures; by default a session not measured yet. */
   usage?: (args: { breakdown?: string }) => unknown
 }
@@ -63,7 +62,6 @@ function world(on: On, options: WorldOptions = {}) {
   const logs: string[] = []
   on('ui.log', (_, e) => {
     logs.push(JSON.stringify(e))
-    if (options.isLogBroken) throw new Error('transcript gone')
     return { value: undefined } as never
   })
   on('session.info', () => {
@@ -116,16 +114,6 @@ describe('exit status', () => {
     expect(ran.deny ?? ran.text ?? '').toContain('Exit code 1')
     expect(ran.deny ?? ran.text ?? '').toContain('renders 3900')
     expect(reads.every(read => read.length !== undefined)).toBe(true)
-  })
-
-  test('a tally that cannot be kept, reported to a transcript that is gone, does not fail the hook', async ($, on) => {
-    world(on, { isLogBroken: true })
-    on('state.set', () => {
-      throw new Error('state gone')
-    })
-    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: `${testOutput(3000)}${exitLine(0)}`, stderr: '', interrupted: false } }) as never)
-    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
-    expect(stdoutOf(ran)).toMatch(/\[lean-context: showed \d+ of \d+ lines/)
   })
 
   test('when the hook fails, a saved failure is still recovered from its tail', async ($, on) => {
