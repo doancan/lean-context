@@ -10,7 +10,7 @@ import {
   STORE_ENABLED,
   STORE_LIFETIME,
 } from './config'
-import { advanceContextGuard, NO_CONTEXT_WARNING } from './context-guard'
+import { advanceContextGuard, compactionFill, compactionThreshold, NO_CONTEXT_WARNING } from './context-guard'
 import { EMPTY_LEDGER, formatStatus, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { EMPTY_REACH, type Reach } from './reach'
@@ -32,6 +32,10 @@ export const session = {
   contextWarnedAt: NO_CONTEXT_WARNING,
   /** A context note waiting for the next main-loop Bash or Read result. */
   pendingContextNote: undefined as string | undefined,
+  /** The compaction threshold as last read, keyed by the window it was read for. */
+  compaction: undefined as { readonly window: number; readonly threshold: number | undefined } | undefined,
+  /** Whether a failure to read the context fill was logged, so it is logged once. */
+  isFillFailureLogged: false,
 }
 
 // A literal, as `$.state` requires; it must equal PLUGIN_NAME (the engine refuses another plugin's key).
@@ -51,8 +55,6 @@ export function forgetEnabled(): void {
 export async function setEnabled($: EngineInterface, isOn: boolean): Promise<void> {
   await $.store.set(STORE_ENABLED, isOn)
   session.enabled = isOn
-  // Readings were not followed while off, so a queued note may be stale.
-  resetContextGuard()
 }
 
 export function noteReach(change: (current: Reach) => Reach): void {
@@ -174,8 +176,49 @@ export function takeContextNote(): string | undefined {
   return pending
 }
 
-/** Forgets the levels warned at and any queued note: after a compaction, or when the switch turns. */
+/** Forgets the levels warned at and any queued note: after a compaction, or at a new session. */
 export function resetContextGuard(): void {
   session.contextWarnedAt = NO_CONTEXT_WARNING
   session.pendingContextNote = undefined
+}
+
+/**
+ * Claude Code's auto-compaction threshold, read once per window (a model change
+ * moves it) from its locally estimated breakdown, which sends no request.
+ * Undefined when auto-compaction is off or the host gives no breakdown.
+ */
+export async function compactionThresholdFor($: EngineInterface, window: number): Promise<number | undefined> {
+  if (session.compaction?.window === window) return session.compaction.threshold
+  let threshold: number | undefined
+  try {
+    const { context } = await $.session.usage({ breakdown: 'summary' })
+    threshold = context.breakdown === undefined ? undefined : compactionThreshold(context.breakdown)
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: the compaction threshold was not available, so the context is not watched: ${String(error)}`)
+  }
+  session.compaction = { window, threshold }
+  return threshold
+}
+
+/** A new session (a resume or `/clear` included) reads the threshold afresh and starts unwarned. */
+export function forgetCompaction(): void {
+  session.compaction = undefined
+  resetContextGuard()
+}
+
+/**
+ * Reads the context fill as of the last response and queues a note for a level
+ * crossed. Called at each main-loop Bash or Read call: Claude Code measures the
+ * session only at the end of a user turn, too late inside a long one.
+ * `$.session.usage()` without a breakdown is free.
+ */
+export async function followContextFill($: EngineInterface): Promise<void> {
+  try {
+    const { context } = await $.session.usage()
+    noteContextFill(compactionFill(context.tokens, await compactionThresholdFor($, context.window)))
+  } catch (error) {
+    if (session.isFillFailureLogged) return
+    session.isFillFailureLogged = true
+    $.ui.log(`${PLUGIN_NAME}: the context fill was not available, so the context is not watched: ${String(error)}`)
+  }
 }

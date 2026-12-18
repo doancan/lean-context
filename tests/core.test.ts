@@ -4,7 +4,7 @@ import { routeAgent } from '../hooks/agent-router'
 import { condensePolicy } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
-import { advanceContextGuard, NO_CONTEXT_WARNING } from '../hooks/context-guard'
+import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
 import { canMarkExit, readExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
 import { checkRepeat } from '../hooks/repeat-guard'
@@ -220,20 +220,27 @@ describe('context guard', () => {
   test('warns once as the context crosses 70% and once at 85%', () => {
     expect(step(NO_CONTEXT_WARNING, 50).note).toBeUndefined()
     const at72 = step(NO_CONTEXT_WARNING, 72)
-    expect(at72.note).toContain('72% full')
+    expect(at72.note).toContain('72% of the way to auto-compaction')
     expect(step(at72.warnedAt, 78).note).toBeUndefined()
     const at86 = step(at72.warnedAt, 86)
-    expect(at86.note).toContain('compacted soon')
+    expect(at86.note).toContain('will run soon')
     expect(step(at86.warnedAt, 93).note).toBeUndefined()
   })
 
   test('a jump past both levels gives only the later note, and a compaction re-arms both', () => {
     const jump = step(NO_CONTEXT_WARNING, 91)
-    expect(jump.note).toContain('compacted soon')
+    expect(jump.note).toContain('will run soon')
     expect(step(jump.warnedAt, 55).warnedAt).toBe(jump.warnedAt)
     const compacted = step(jump.warnedAt, 22)
     expect(compacted.warnedAt).toBe(NO_CONTEXT_WARNING)
-    expect(step(compacted.warnedAt, 71).note).toContain('71% full')
+    expect(step(compacted.warnedAt, 71).note).toContain('71% of the way')
+  })
+
+  test('fill is measured against the compaction threshold, not the window', () => {
+    expect(compactionFill(280000, 367000)).toBe(76)
+    expect(compactionFill(undefined, 367000)).toBeUndefined()
+    expect(compactionFill(280000, undefined)).toBeUndefined()
+    expect(compactionFill(280000, 0)).toBeUndefined()
   })
 
   test('an unmeasured context changes nothing, and no note tells the model to stop', () => {
@@ -243,24 +250,31 @@ describe('context guard', () => {
 })
 
 describe('usage report', () => {
-  test('shows Claude Code figures, labelled as such', () => {
+  const breakdown = (threshold: number | undefined) =>
+    ({ autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: threshold !== undefined }) as never
+
+  test('shows Claude Code figures, labelled as such, with fill against the compaction threshold', () => {
     const lines = formatUsage({
       startedAt: 0,
-      context: { tokens: 144000, window: 200000, percent: 72 },
+      context: { tokens: 39400, window: 1000000, percent: 4, breakdown: breakdown(367000) },
       rateLimits: [],
       cost: { usd: 1.234 },
       promptCache: { isWarm: true, ttl: '1h', lastMissCauses: ['ttl_expired_5m', 'tools_changed'] },
     })
     expect(lines.join('\n')).toContain("Claude Code's figures")
-    expect(lines).toContain('  Context: 72% of 200k tokens')
+    expect(lines).toContain('  Context: 39.4k tokens, 11% of the way to auto-compaction at 367k (1M window)')
     expect(lines).toContain('  Cost so far: $1.23 (estimate)')
     expect(lines).toContain('  Prompt cache: warm, 1h TTL; last misses: ttl_expired_5m, tools_changed')
   })
 
-  test('says what is not known yet rather than inventing it', () => {
-    const lines = formatUsage({ startedAt: 0, context: { window: 1000000 }, rateLimits: [], cost: { usd: 0.5, hasUnknownPrice: true } })
-    expect(lines).toContain('  Context: not measured yet (1M window)')
-    expect(lines).toContain('  Cost so far: at least $0.50 (estimate)')
-    expect(lines.join('\n')).not.toContain('Prompt cache')
+  test('says what is not known rather than inventing it', () => {
+    const unmeasured = formatUsage({ startedAt: 0, context: { window: 1000000 }, rateLimits: [], cost: { usd: 0.5, hasUnknownPrice: true } })
+    expect(unmeasured).toContain('  Context: not measured yet (1M window)')
+    expect(unmeasured).toContain('  Cost so far: at least $0.50 (estimate)')
+    expect(unmeasured.join('\n')).not.toContain('Prompt cache')
+    const noBreakdown = formatUsage({ startedAt: 0, context: { tokens: 1500, window: 200000, percent: 1 }, rateLimits: [] })
+    expect(noBreakdown).toContain('  Context: 1.5k tokens (200k window)')
+    const autoOff = formatUsage({ startedAt: 0, context: { tokens: 1500, window: 200000, percent: 1, breakdown: breakdown(undefined) }, rateLimits: [] })
+    expect(autoOff).toContain('  Context: 1.5k tokens; auto-compaction is off (200k window)')
   })
 })

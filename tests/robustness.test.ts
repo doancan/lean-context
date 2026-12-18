@@ -52,11 +52,15 @@ type WorldOptions = {
   hasScratchpad?: boolean
   isStatusBroken?: boolean
   isInfoBroken?: boolean
+  /** Claude Code's session figures; by default a session not measured yet. */
+  usage?: () => unknown
 }
 
 /** The world beneath the plugin, recording what it writes and removes. */
 function world(on: On, options: WorldOptions = {}) {
   const store = versionedStore(on, options.store, { lifetime: options.lifetimeConflicts ?? 0 })
+  const usage = options.usage ?? (() => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
+  on('session.usage', () => ({ value: usage() }) as never)
   on('ui.status', () => {
     if (options.isStatusBroken) throw new Error('status line gone')
     return { value: undefined } as never
@@ -447,93 +451,119 @@ describe('Read outline bounds', () => {
   })
 })
 
-describe('context guard', () => {
-  const measure = ($: Engine, percent: number) =>
-    $.session.measure({ context: { tokens: percent * 2000, window: 200000, percent }, rateLimits: [], changed: ['context'] } as never)
+// Claude Code compacts at its own threshold, well below a 1M window: fill is measured against it.
+const COMPACT_AT = 200000
+const WINDOW = 1000000
 
-  test('the note rides on the next main-loop result once, never on a subagent one', async ($, on) => {
-    world(on)
-    on('session.measure', (_, e) => ({ changed: e.changed }))
-    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
-    await measure($, 10)
-    await measure($, 73)
+/**
+ * Claude Code's figures as `$.session.usage` gives them, with the fill (percent
+ * of the way to compaction) the test sets; the engine's own percent, of the 1M
+ * window, stays small.
+ */
+function contextFill(threshold: number | 'off' = COMPACT_AT) {
+  let tokens = 0
+  const breakdown = threshold === 'off'
+    ? { rawMaxTokens: 400000, isAutoCompactEnabled: false }
+    : { autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: true }
+  return {
+    usage: () => ({ startedAt: 0, context: { tokens, window: WINDOW, percent: Math.round((100 * tokens) / WINDOW), breakdown }, rateLimits: [] }),
+    set: (percent: number) => { tokens = (percent * COMPACT_AT) / 100 },
+  }
+}
+
+const passingBash = (on: On) =>
+  on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+
+describe('context guard', () => {
+  test('the fill is read at each main-loop call; the note rides once, never on a subagent result', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
+    passingBash(on)
+    fill.set(10)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+    fill.set(73)
     const subagent = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'agent-1' } as never)
     expect(subagent.context ?? []).toEqual([])
     const first = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect((first.context ?? []).join('\n')).toContain('73% full')
-    const second = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(second.context ?? []).toEqual([])
+    expect((first.context ?? []).join('\n')).toContain('73% of the way to auto-compaction')
+    fill.set(78)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
   })
 
-  test('a compaction drops a note not yet delivered; a Read result can carry one too', async ($, on) => {
-    world(on)
-    on('session.measure', (_, e) => ({ changed: e.changed }))
-    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+  test('a Read result carries the second note', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
     on('fs.stat', () => ({ value: { kind: 'file', size: 10 } }) as never)
     on('tool.run', { tool: 'Read' }, () =>
       ({ result: { type: 'text', file: { filePath: '/a.ts', content: 'x', numLines: 1, startLine: 1, totalLines: 1 } } }) as never)
-    await measure($, 10)
-    await measure($, 74)
-    await measure($, 25)
-    const afterCompaction = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(afterCompaction.context ?? []).toEqual([])
-    await measure($, 88)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(88)
     const read = await $.tool.call({ tool: 'Read', file_path: '/a.ts' })
-    expect((read.context ?? []).join('\n')).toContain('compacted soon')
+    expect((read.context ?? []).join('\n')).toContain('will run soon')
   })
 
-  test('a compaction, or the switch turned, drops a queued note', async ($, on) => {
-    world(on)
-    on('session.measure', (_, e) => ({ changed: e.changed }))
+  test('a compaction re-arms both notes; the switch does not repeat one', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
     on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] }) as never)
-    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
-    await measure($, 10)
-    await measure($, 86)
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(74)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context?.length).toBe(1)
     await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never).catch(() => undefined)
-    const afterCompaction = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(afterCompaction.context ?? []).toEqual([])
-    await measure($, 72)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context?.length).toBe(1)
     await $.command.run({ command: 'lean', args: 'off' } as never)
+    fill.set(86)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
     await $.command.run({ command: 'lean', args: 'on' } as never)
-    const afterSwitch = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(afterSwitch.context ?? []).toEqual([])
+    const back = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((back.context ?? []).join('\n')).toContain('86% of the way')
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
   })
 
   test('a failed result carries the note too, and only once', async ($, on) => {
-    world(on)
-    on('session.measure', (_, e) => ({ changed: e.changed }))
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
     let isDenied = true
     on('tool.run', { tool: 'Bash' }, () =>
       (isDenied ? { deny: 'not allowed' } : { result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
-    await measure($, 10)
-    await measure($, 75)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(75)
     const failed = await $.tool.call({ tool: 'Bash', command: 'ls' })
     expect(failed.isError).toBe(true)
-    expect((failed.context ?? []).join('\n')).toContain('75% full')
+    expect((failed.context ?? []).join('\n')).toContain('75% of the way to auto-compaction')
     isDenied = false
-    const next = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(next.context ?? []).toEqual([])
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('with auto-compaction off, no note is raised', async ($, on) => {
+    const fill = contextFill('off')
+    world(on, { usage: fill.usage })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(90)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
   })
 
   test('off, the context is not watched', async ($, on) => {
-    world(on, { store: { [STORE_ENABLED]: false } })
-    on('session.measure', (_, e) => ({ changed: e.changed }))
-    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
-    await measure($, 10)
-    await measure($, 90)
-    const ran = await $.tool.call({ tool: 'Bash', command: 'ls' })
-    expect(ran.context ?? []).toEqual([])
+    const fill = contextFill()
+    world(on, { store: { [STORE_ENABLED]: false }, usage: fill.usage })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(90)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
   })
 
   test('/lean shows the session figures, and a host without them still gets the report', async ($, on) => {
-    world(on)
     let isUsageBroken = false
-    on('session.usage', () => {
-      if (isUsageBroken) throw new Error('no usage here')
-      return { value: { startedAt: 0, context: { tokens: 90000, window: 200000, percent: 45 }, rateLimits: [], cost: { usd: 2 } } } as never
+    world(on, {
+      usage: () => {
+        if (isUsageBroken) throw new Error('no usage here')
+        return { startedAt: 0, context: { tokens: 90000, window: WINDOW, percent: 9, breakdown: { autoCompactThreshold: COMPACT_AT, rawMaxTokens: 400000, isAutoCompactEnabled: true } }, rateLimits: [], cost: { usd: 2 } }
+      },
     })
     const report = async () => String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
-    expect(await report()).toContain('Context: 45% of 200k tokens')
+    expect(await report()).toContain('Context: 90.0k tokens, 45% of the way to auto-compaction at 200k (1M window)')
     isUsageBroken = true
     const fallback = await report()
     expect(fallback).toContain('This session:')

@@ -4,6 +4,8 @@
 
 import type { SessionUsage } from 'claude-code'
 
+import { compactionFill, compactionThreshold } from './context-guard'
+
 const TOKENS_PER_K = 1000
 const TOKENS_PER_M = 1000000
 
@@ -12,9 +14,14 @@ function windowSize(tokens: number): string {
 }
 
 function contextLine(context: SessionUsage['context']): string {
-  const window = windowSize(context.window)
-  if (context.percent === undefined) return `  Context: not measured yet (${window} window)`
-  return `  Context: ${context.percent}% of ${window} tokens`
+  const window = `(${windowSize(context.window)} window)`
+  if (context.tokens === undefined) return `  Context: not measured yet ${window}`
+  const tokens = `${(context.tokens / TOKENS_PER_K).toFixed(1)}k tokens`
+  if (context.breakdown === undefined) return `  Context: ${tokens} ${window}`
+  const threshold = compactionThreshold(context.breakdown)
+  if (threshold === undefined) return `  Context: ${tokens}; auto-compaction is off ${window}`
+  const fill = compactionFill(context.tokens, threshold) ?? 0
+  return `  Context: ${tokens}, ${fill}% of the way to auto-compaction at ${windowSize(threshold)} ${window}`
 }
 
 function costLine(cost: NonNullable<SessionUsage['cost']>): string {

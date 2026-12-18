@@ -36,11 +36,12 @@ import {
 } from './read-outline'
 import { pruneLogs, recoverStatus } from './saved-output'
 import {
+  followContextFill,
   flushLedger,
+  forgetCompaction,
   forgetEnabled,
   isEnabled,
   note,
-  noteContextFill,
   noteReach,
   readLifetime,
   resetContextGuard,
@@ -68,8 +69,8 @@ async function withContextNote<T extends string>(
   site: CallSite,
 ): Promise<ToolCallResult<T>> {
   const isModelMainLoop = site.agentId === undefined && site.origin === MODEL_CALL_ORIGIN
-  if (ran.deny !== undefined || !isModelMainLoop || session.pendingContextNote === undefined) return ran
-  if (!(await isEnabled($))) return ran
+  if (ran.deny !== undefined || !isModelMainLoop || !(await isEnabled($))) return ran
+  await followContextFill($)
   const contextNote = takeContextNote()
   if (contextNote === undefined) return ran
   return { ...ran, context: [...(ran.context ?? []), contextNote] }
@@ -78,7 +79,7 @@ async function withContextNote<T extends string>(
 /** Claude Code's session figures for `/lean`; none when the host cannot give them. */
 async function usageLines($: EngineInterface): Promise<string[]> {
   try {
-    return formatUsage(await $.session.usage())
+    return formatUsage(await $.session.usage({ breakdown: 'summary' }))
   } catch (error) {
     $.ui.log(`${PLUGIN_NAME}: the session figures were not available: ${String(error)}`)
     return []
@@ -116,6 +117,7 @@ async function runCommand($: EngineInterface, args: string): Promise<{ text: str
 /** Housekeeping that must never stop a session from starting: each part logs its own failure. */
 async function startSession($: EngineInterface): Promise<void> {
   forgetEnabled()
+  forgetCompaction()
   await restoreLedger($)
   await pruneLogs($).catch(error => $.ui.log(`${PLUGIN_NAME}: old full logs were not cleaned up: ${String(error)}`))
 }
@@ -185,12 +187,6 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     session.lastRuns.clear()
     forgetEnabled()
-    return next(e)
-  })
-
-  // Fires after each main-thread turn; the note waits for the next main-loop Bash or Read result.
-  on('session.measure', async ($, e, next) => {
-    if (e.changed.includes('context') && (await isEnabled($))) noteContextFill(e.context.percent)
     return next(e)
   })
 
