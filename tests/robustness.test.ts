@@ -49,7 +49,7 @@ type WorldOptions = {
   store?: Record<string, unknown>
   lifetimeConflicts?: number
   hasScratchpad?: boolean
-  isStatusBroken?: boolean
+  isTallyBroken?: boolean
   isInfoBroken?: boolean
   /** Claude Code's session figures; by default a session not measured yet. */
   usage?: (args: { breakdown?: string }) => unknown
@@ -60,12 +60,14 @@ function world(on: On, options: WorldOptions = {}) {
   const store = versionedStore(on, options.store, { lifetime: options.lifetimeConflicts ?? 0 })
   const usage = options.usage ?? (() => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
   on('session.usage', (_, e) => ({ value: usage(e as { breakdown?: string }) }) as never)
-  on('ui.status', () => {
-    if (options.isStatusBroken) throw new Error('status line gone')
-    return { value: undefined } as never
-  })
+  if (options.isTallyBroken) {
+    on('state.set', () => {
+      throw new Error('state gone')
+    })
+  }
   const logs: string[] = []
   on('ui.log', (_, e) => {
+    if (options.isTallyBroken) throw new Error('transcript gone')
     logs.push(JSON.stringify(e))
     return { value: undefined } as never
   })
@@ -122,7 +124,7 @@ describe('exit status', () => {
   })
 
   test('when the hook fails, a saved failure is still recovered from its tail', async ($, on) => {
-    world(on, { isStatusBroken: true })
+    world(on, { isTallyBroken: true })
     const whole = new TextEncoder().encode(`${testOutput(4000, [3900])}${exitLine(3)}`)
     serveFile(on, whole)
     on('tool.run', { tool: 'Bash' }, () => ({
@@ -372,14 +374,20 @@ describe('tallies', () => {
     }) as never)
     await $.tool.call({ tool: 'Bash', command: 'npm test' })
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
-    expect(report).toMatch(/This session: 1 outputs condensed, [\d.k]+ tokens saved \(−\d+%/)
+    expect(report).toMatch(/This session: 1 outputs condensed, [\d.k]+ tokens saved, 0 agents routed/)
   })
 
-  test('more shown than before reads as tokens added, never as a double sign', async ($, on) => {
+  test('/lean reports output kept past the preview beside the saving, never as tokens added or a share', async ($, on) => {
+    world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 3, charsBefore: 9000, charsAfter: 5000, charsExtra: 2000, routedAgents: 0, stuckNudges: 0 } } })
+    const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(report).toContain("All sessions: 3 outputs condensed, 1.5k tokens saved, 500 tokens kept past Claude Code's preview, 0 agents routed")
+    expect(report).not.toMatch(/added|%/)
+  })
+
+  test('a tally stored before 1.1 that showed more than it cut reads as kept past the preview, not as a saving', async ($, on) => {
     world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 3, charsBefore: 1000, charsAfter: 3000, routedAgents: 0, stuckNudges: 0 } } })
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
-    expect(report).toContain('500 tokens added (+200% of those outputs)')
-    expect(report).not.toContain('−-')
+    expect(report).toContain("All sessions: 3 outputs condensed, 0 tokens saved, 500 tokens kept past Claude Code's preview, 0 agents routed")
   })
 
   test('a loop nudge due after the hook was aborted is not counted', async () => {

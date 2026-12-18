@@ -24,7 +24,7 @@ out the ones it has nothing for:
 
 ### Changed
 
-- The status line is drawn by the plugin: green while it reports a saving, dim otherwise, with no warning mark and the name shown once. It is there from the start of a session, shows tokens saved and what was done (outputs trimmed, agents routed, loop nudges), and no longer shows a percentage that could read as session-wide. A fuller output than Claude Code's preview is reported as extra failure detail, not as tokens added.
+- The status line is drawn by the plugin: green while it reports a saving, dim otherwise, with no warning mark and the name shown once. It is there from the start of a session, shows tokens saved and what was done (outputs trimmed, agents routed, loop nudges), and no longer shows a percentage that could read as session-wide. Output shown beyond Claude Code's preview (errors and a tail kept on purpose) is counted on its own as tokens kept past the preview, in the status line and in `/lean`, and is no longer netted against the saving; `/lean` no longer shows a percentage either. A tally stored by 1.0 is read the same way.
 
 ## [1.0.0] - 2026-12-18
 

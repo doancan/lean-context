@@ -13,13 +13,18 @@ export const EMPTY_LEDGER: Ledger = {
   condensedCalls: 0,
   charsBefore: 0,
   charsAfter: 0,
+  charsExtra: 0,
   routedAgents: 0,
   stuckNudges: 0,
 }
 
 const LEDGER_FIELDS = Object.keys(EMPTY_LEDGER) as ReadonlyArray<keyof Ledger>
 
-/** A ledger from stored JSON: a field that is missing, negative or not a number counts as 0. */
+/**
+ * A ledger from stored JSON: a field that is missing, negative or not a number
+ * counts as 0. A tally stored before `charsExtra` existed kept only the net, so
+ * a net that grew is read as output kept past the preview, never as a saving.
+ */
 export function ledgerFrom(stored: unknown): Ledger {
   if (typeof stored !== 'object' || stored === null) return EMPTY_LEDGER
   const fields = stored as Record<string, unknown>
@@ -27,7 +32,9 @@ export function ledgerFrom(stored: unknown): Ledger {
     const value = fields[key]
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
   }
-  return Object.fromEntries(LEDGER_FIELDS.map(key => [key, count(key)])) as Ledger
+  const ledger = Object.fromEntries(LEDGER_FIELDS.map(key => [key, count(key)])) as Ledger
+  if ('charsExtra' in fields) return ledger
+  return { ...ledger, charsExtra: Math.max(0, ledger.charsAfter - ledger.charsBefore) }
 }
 
 export function isEmptyLedger(ledger: Ledger): boolean {
@@ -40,17 +47,21 @@ export function addCondensation(ledger: Ledger, before: number, after: number): 
     condensedCalls: ledger.condensedCalls + 1,
     charsBefore: ledger.charsBefore + before,
     charsAfter: ledger.charsAfter + after,
+    charsExtra: ledger.charsExtra + Math.max(0, after - before),
   }
 }
 
+// Saved and extra are kept apart: an output shown in full where Claude Code
+// would have shown a short preview is not a saving, and must not hide one.
 function savedTokens(ledger: Ledger): number {
-  return Math.round((ledger.charsBefore - ledger.charsAfter) / CHARS_PER_TOKEN)
+  return Math.round(Math.max(0, ledger.charsBefore - ledger.charsAfter + ledger.charsExtra) / CHARS_PER_TOKEN)
 }
 
-function savedPercent(ledger: Ledger): number {
-  if (ledger.charsBefore === 0) return 0
-  return Math.round((1 - ledger.charsAfter / ledger.charsBefore) * 100)
+function extraTokens(ledger: Ledger): number {
+  return Math.round(ledger.charsExtra / CHARS_PER_TOKEN)
 }
+
+const PAST_PREVIEW = "kept past Claude Code's preview"
 
 /** The status line: a lead (green while it reports a saving) and a dim detail. */
 export type StatusLine = { readonly lead: string; readonly detail: string; readonly isSaving: boolean }
@@ -73,12 +84,11 @@ export function statusLine(ledger: Ledger, isOn: boolean): StatusLine {
     ...(ledger.condensedCalls > 0 ? [counted(ledger.condensedCalls, 'output trimmed', 'outputs trimmed')] : []),
     ...(ledger.routedAgents > 0 ? [counted(ledger.routedAgents, 'agent routed', 'agents routed')] : []),
     ...(ledger.stuckNudges > 0 ? [counted(ledger.stuckNudges, 'loop nudge', 'loop nudges')] : []),
+    ...(extraTokens(ledger) > 0 ? [`~${formatCount(extraTokens(ledger))} tokens ${PAST_PREVIEW}`] : []),
   ]
   const detail = done.length > 0 ? done.join(' · ') : 'nothing to trim yet'
   const tokens = savedTokens(ledger)
-  if (ledger.condensedCalls === 0 || tokens === 0) return { lead: `${PLUGIN_NAME} ✓ on`, detail, isSaving: false }
-  // Shown more than Claude Code's short preview would have: the failure's detail, kept on purpose.
-  if (tokens < 0) return { lead: `${PLUGIN_NAME} ✓ ~${formatCount(-tokens)} tokens of extra failure detail kept`, detail, isSaving: false }
+  if (tokens === 0) return { lead: `${PLUGIN_NAME} ✓ on`, detail, isSaving: false }
   return { lead: `${PLUGIN_NAME} ✓ ~${formatCount(tokens)} tokens saved`, detail, isSaving: true }
 }
 
@@ -104,27 +114,15 @@ export function formatReport(session: Ledger, lifetime: Ledger, isEnabled: boole
 }
 
 export function mergeLedgers(a: Ledger, b: Ledger): Ledger {
-  return {
-    condensedCalls: a.condensedCalls + b.condensedCalls,
-    charsBefore: a.charsBefore + b.charsBefore,
-    charsAfter: a.charsAfter + b.charsAfter,
-    routedAgents: a.routedAgents + b.routedAgents,
-    stuckNudges: a.stuckNudges + b.stuckNudges,
-  }
+  return Object.fromEntries(LEDGER_FIELDS.map(key => [key, a[key] + b[key]])) as Ledger
 }
 
-/** The change in shown size, signed: −40% when the plugin showed less, +20% when it showed more. */
-function signedPercent(ledger: Ledger): string {
-  const percent = savedPercent(ledger)
-  return percent >= 0 ? `−${percent}%` : `+${-percent}%`
-}
-
-// Saved when the plugin showed less than Claude Code would have; added when it
-// showed more (a condensed pass with its tail can be longer than a short preview).
+// No share: the plugin's share is of the outputs it trimmed, which reads as a
+// session-wide figure it is not.
 function formatSaving(ledger: Ledger): string {
-  const tokens = savedTokens(ledger)
-  const verb = tokens >= 0 ? 'saved' : 'added'
-  return `${formatCount(Math.abs(tokens))} tokens ${verb} (${signedPercent(ledger)} of those outputs)`
+  const saved = `${formatCount(savedTokens(ledger))} tokens saved`
+  const extra = extraTokens(ledger)
+  return extra > 0 ? `${saved}, ${formatCount(extra)} tokens ${PAST_PREVIEW}` : saved
 }
 
 function formatCount(count: number): string {

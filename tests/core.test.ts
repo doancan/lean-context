@@ -289,9 +289,19 @@ describe('status line', () => {
     expect(`${line.lead} ${line.detail}`).not.toContain('%')
   })
 
-  test('a fuller output than Claude Code would have shown is called extra detail, not a saving or a warning', () => {
-    const line = statusLine(ledger({ condensedCalls: 1, charsBefore: 2000, charsAfter: 5912 }), true)
-    expect(line).toEqual({ lead: 'lean-context ✓ ~978 tokens of extra failure detail kept', detail: '1 output trimmed', isSaving: false })
+  test('shows what was saved, and separately what was kept past the preview, never netting one against the other', () => {
+    const line = statusLine(ledger({ condensedCalls: 3, charsBefore: 42000, charsAfter: 13912, charsExtra: 3912 }), true)
+    expect(line).toEqual({
+      lead: 'lean-context ✓ ~8.0k tokens saved',
+      detail: "3 outputs trimmed · ~978 tokens kept past Claude Code's preview",
+      isSaving: true,
+    })
+  })
+
+  test('an output fuller than the preview alone is no saving and no failure, only a neutral count', () => {
+    const line = statusLine(ledger({ condensedCalls: 1, charsBefore: 2000, charsAfter: 5912, charsExtra: 3912 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ on', detail: "1 output trimmed · ~978 tokens kept past Claude Code's preview", isSaving: false })
+    expect(`${line.lead} ${line.detail}`).not.toMatch(/fail|added|warn/i)
   })
 
   test('counts in the singular and leaves out what did not happen', () => {
@@ -308,8 +318,13 @@ describe('turn summary', () => {
     expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
   })
 
-  test('a smaller saving, or extra detail, gets none', () => {
+  test('a smaller saving, or only output kept past the preview, gets none', () => {
     expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 20000, charsAfter: 3000 })).toBeUndefined()
-    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 12000, charsAfter: 30000 })).toBeUndefined()
+    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 12000, charsAfter: 30000, charsExtra: 20000 })).toBeUndefined()
+  })
+
+  test('output kept past the preview in the same turn does not shrink the saving it reports', () => {
+    const after = { ...before, condensedCalls: 5, charsBefore: 52000, charsAfter: 19200, charsExtra: 8000 }
+    expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
   })
 })
