@@ -379,7 +379,7 @@ describe('tallies', () => {
     expect(report).not.toMatch(/added|%/)
   })
 
-  test('a damaged tally claiming more extra than was shown cannot inflate the saving', async ($, on) => {
+  test('a damaged tally claiming more extra than was shown is bounded by what was cut', async ($, on) => {
     world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 1, charsBefore: 4000, charsAfter: 4000, charsExtra: 1e9, routedAgents: 0, stuckNudges: 0 } } })
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
     expect(report).toContain("All sessions: 1 outputs condensed, 1.0k tokens saved, 1.0k tokens kept past Claude Code's preview")
