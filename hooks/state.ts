@@ -81,7 +81,7 @@ async function takeBackLedger($: EngineInterface): Promise<void> {
     session.turnStart = session.ledger
   } catch (error) {
     // Never rejects: this promise is shared by every later change.
-    await Promise.resolve($.ui.log(`${PLUGIN_NAME}: the session tally was not restored: ${String(error)}`)).catch(() => undefined)
+    await logQuietly($, `${PLUGIN_NAME}: the session tally was not restored: ${String(error)}`)
   }
 }
 
@@ -105,12 +105,19 @@ export function takeTurnSummary(): string | undefined {
   return summary
 }
 
+/** A transcript line that can never fail its caller: the tally's own failures are reported, not raised. */
+function logQuietly($: EngineInterface, text: string): Promise<void> {
+  return Promise.resolve()
+    .then(() => $.ui.log(text))
+    .then(() => undefined, () => undefined)
+}
+
 async function keepForReload($: EngineInterface, ledger: Ledger): Promise<boolean> {
   try {
     await $.state.set(LEDGER_REF, ledger)
     return true
   } catch (error) {
-    $.ui.log(`${PLUGIN_NAME}: the session tally could not be kept for a reload: ${String(error)}`)
+    await logQuietly($, `${PLUGIN_NAME}: the session tally could not be kept for a reload: ${String(error)}`)
     return false
   }
 }
@@ -141,7 +148,7 @@ export async function flushLedger($: EngineInterface): Promise<void> {
     }
   }
   await keepForReload($, pending)
-  $.ui.log(`${PLUGIN_NAME}: the lifetime tally was busy, so this session's numbers were not added to it`)
+  await logQuietly($, `${PLUGIN_NAME}: the lifetime tally was busy, so this session's numbers were not added to it`)
 }
 
 export async function resetLedger($: EngineInterface): Promise<void> {
@@ -235,6 +242,6 @@ export async function followContextFill($: EngineInterface): Promise<void> {
   } catch (error) {
     if (session.isFillFailureLogged) return
     session.isFillFailureLogged = true
-    $.ui.log(`${PLUGIN_NAME}: the context fill or compaction threshold was not available, so the context is not watched for now: ${String(error)}`)
+    await logQuietly($, `${PLUGIN_NAME}: the context fill or compaction threshold was not available, so the context is not watched for now: ${String(error)}`)
   }
 }
