@@ -3,3 +3,6 @@
 .DS_Store
 *.log
 node_modules/
+
+# Local working files (plans, reports)
+.tmp/
