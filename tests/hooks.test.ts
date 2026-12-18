@@ -10,7 +10,6 @@ import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, stdout
 /** The world beneath the plugin: a store, a scratchpad, a recorded disk. */
 function world(on: On, options: { isWriteRefused?: boolean; isInfoBroken?: boolean; store?: Record<string, unknown> } = {}) {
   mock.store(on, options.store)
-  on('ui.status', () => ({ value: undefined }) as never)
   on('ui.log', () => ({ value: undefined }) as never)
   const files = new Map<string, string>()
   on('session.info', () => {

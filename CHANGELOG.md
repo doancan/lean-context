@@ -16,6 +16,22 @@ out the ones it has nothing for:
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- Context guard: one note when the main conversation passes 70% of the way to Claude Code's auto-compaction threshold (keep reads narrow, delegate wide searches) and one past 85% (keep the plan and references written down before compaction). Both re-arm after a compaction.
+- A one-line summary after a turn that saved 5k tokens or more.
+- `/lean` shows Claude Code's own figures for the session: tokens and how far they are toward auto-compaction, cost estimate, prompt cache state and the last cache-miss causes.
+
+### Changed
+
+- The status line is drawn by the plugin: green while it reports a saving, dim otherwise, with no warning mark and the name shown once. It is there from the start of a session, shows tokens saved and what was done (outputs trimmed, agents routed, loop nudges), and no longer shows a percentage that could read as session-wide. Output shown beyond Claude Code's preview (errors and a tail kept on purpose) is counted on its own as tokens kept past the preview, in the status line and in `/lean`, and is no longer netted against the saving; `/lean` no longer shows a percentage either. A tally stored by 1.0 is read the same way.
+
+### Fixed
+
+- The stated minimum Claude Code version was too old for the plugin to load. It is now 2.1.333, and every change is tested against it.
+
 ## [1.0.0] - 2026-12-18
 
 First public release.
@@ -41,5 +57,6 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/doancan/lean-context/releases/tag/v1.0.0

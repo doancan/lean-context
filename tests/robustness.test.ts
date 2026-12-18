@@ -49,17 +49,16 @@ type WorldOptions = {
   store?: Record<string, unknown>
   lifetimeConflicts?: number
   hasScratchpad?: boolean
-  isStatusBroken?: boolean
   isInfoBroken?: boolean
+  /** Claude Code's session figures; by default a session not measured yet. */
+  usage?: (args: { breakdown?: string }) => unknown
 }
 
 /** The world beneath the plugin, recording what it writes and removes. */
 function world(on: On, options: WorldOptions = {}) {
   const store = versionedStore(on, options.store, { lifetime: options.lifetimeConflicts ?? 0 })
-  on('ui.status', () => {
-    if (options.isStatusBroken) throw new Error('status line gone')
-    return { value: undefined } as never
-  })
+  const usage = options.usage ?? (() => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
+  on('session.usage', (_, e) => ({ value: usage(e as { breakdown?: string }) }) as never)
   const logs: string[] = []
   on('ui.log', (_, e) => {
     logs.push(JSON.stringify(e))
@@ -118,15 +117,17 @@ describe('exit status', () => {
   })
 
   test('when the hook fails, a saved failure is still recovered from its tail', async ($, on) => {
-    world(on, { isStatusBroken: true })
+    world(on)
     const whole = new TextEncoder().encode(`${testOutput(4000, [3900])}${exitLine(3)}`)
     serveFile(on, whole)
+    // A result with no stderr makes the shaping hook throw; only the recovery path answers.
     on('tool.run', { tool: 'Bash' }, () => ({
-      result: { stdout: 'preview', stderr: '', interrupted: false, persistedOutputPath: '/saved/out.txt' },
+      result: { stdout: 'preview', interrupted: false, persistedOutputPath: '/saved/out.txt' },
     }) as never)
     const ran = await $.tool.call({ tool: 'Bash', command: 'npm test' })
     expect(ran.deny !== undefined || ran.isError === true).toBe(true)
-    expect(ran.deny ?? ran.text ?? '').toContain('Exit code 3')
+    // Recovery's own answer: the status read from the tail over Claude Code's preview, not the hook's condensed output.
+    expect((ran.deny ?? ran.text ?? '').replace(/^Error: /, '')).toBe('Exit code 3\npreview')
   })
 
   test('when the hook fails on a pass, the status line is taken out', async ($, on) => {
@@ -368,14 +369,26 @@ describe('tallies', () => {
     }) as never)
     await $.tool.call({ tool: 'Bash', command: 'npm test' })
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
-    expect(report).toMatch(/This session: 1 outputs condensed, [\d.k]+ tokens saved \(−\d+%/)
+    expect(report).toMatch(/This session: 1 outputs condensed, [\d.k]+ tokens saved, 0 agents routed/)
   })
 
-  test('more shown than before reads as tokens added, never as a double sign', async ($, on) => {
+  test('/lean reports output kept past the preview beside the saving, never as tokens added or a share', async ($, on) => {
+    world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 3, charsBefore: 9000, charsAfter: 5000, charsExtra: 2000, routedAgents: 0, stuckNudges: 0 } } })
+    const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(report).toContain("All sessions: 3 outputs condensed, 1.5k tokens saved, 500 tokens kept past Claude Code's preview, 0 agents routed")
+    expect(report).not.toMatch(/added|%/)
+  })
+
+  test('a damaged tally claiming more extra than was shown is bounded by what was cut', async ($, on) => {
+    world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 1, charsBefore: 4000, charsAfter: 4000, charsExtra: 1e9, routedAgents: 0, stuckNudges: 0 } } })
+    const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(report).toContain("All sessions: 1 outputs condensed, 1.0k tokens saved, 1.0k tokens kept past Claude Code's preview")
+  })
+
+  test('a tally stored before 1.1 that showed more than it cut reads as kept past the preview, not as a saving', async ($, on) => {
     world(on, { store: { [STORE_LIFETIME]: { condensedCalls: 3, charsBefore: 1000, charsAfter: 3000, routedAgents: 0, stuckNudges: 0 } } })
     const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
-    expect(report).toContain('500 tokens added (+200% of those outputs)')
-    expect(report).not.toContain('−-')
+    expect(report).toContain("All sessions: 3 outputs condensed, 0 tokens saved, 500 tokens kept past Claude Code's preview, 0 agents routed")
   })
 
   test('a loop nudge due after the hook was aborted is not counted', async () => {
@@ -443,5 +456,212 @@ describe('Read outline bounds', () => {
     await $.tool.call({ tool: 'Read', file_path: '/small.ts' })
     await $.tool.call({ tool: 'Read', file_path: '/big.log' })
     expect(reads.map(read => read.limit)).toEqual([undefined, undefined])
+  })
+})
+
+// Claude Code compacts at its own threshold, well below a 1M window: fill is measured against it.
+const COMPACT_AT = 200000
+const WINDOW = 1000000
+
+/**
+ * Claude Code's figures as `$.session.usage` gives them, with the fill (percent
+ * of the way to compaction) the test sets; the engine's own percent, of the 1M
+ * window, stays small.
+ */
+function contextFill(threshold: number | 'off' = COMPACT_AT) {
+  let tokens = 0
+  const breakdown = threshold === 'off'
+    ? { rawMaxTokens: 400000, isAutoCompactEnabled: false }
+    : { autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: true }
+  return {
+    usage: () => ({ startedAt: 0, context: { tokens, window: WINDOW, percent: Math.round((100 * tokens) / WINDOW), breakdown }, rateLimits: [] }),
+    set: (percent: number) => { tokens = (percent * COMPACT_AT) / 100 },
+  }
+}
+
+const passingBash = (on: On) =>
+  on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+
+describe('context guard', () => {
+  test('the fill is read at each main-loop call; the note rides once, never on a subagent result', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
+    passingBash(on)
+    fill.set(10)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+    fill.set(73)
+    const subagent = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'agent-1' } as never)
+    expect(subagent.context ?? []).toEqual([])
+    const first = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((first.context ?? []).join('\n')).toContain('73% of the way to auto-compaction')
+    fill.set(78)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('a Read result carries the second note', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
+    on('fs.stat', () => ({ value: { kind: 'file', size: 10 } }) as never)
+    on('tool.run', { tool: 'Read' }, () =>
+      ({ result: { type: 'text', file: { filePath: '/a.ts', content: 'x', numLines: 1, startLine: 1, totalLines: 1 } } }) as never)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(88)
+    const read = await $.tool.call({ tool: 'Read', file_path: '/a.ts' })
+    expect((read.context ?? []).join('\n')).toContain('will run soon')
+  })
+
+  test('a compaction re-arms both notes; the switch does not repeat one', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
+    on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] }) as never)
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(74)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context?.length).toBe(1)
+    await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as never).catch(() => undefined)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context?.length).toBe(1)
+    await $.command.run({ command: 'lean', args: 'off' } as never)
+    fill.set(86)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+    await $.command.run({ command: 'lean', args: 'on' } as never)
+    const back = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((back.context ?? []).join('\n')).toContain('86% of the way')
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('a failed result carries the note too, and only once', async ($, on) => {
+    const fill = contextFill()
+    world(on, { usage: fill.usage })
+    let isDenied = true
+    on('tool.run', { tool: 'Bash' }, () =>
+      (isDenied ? { deny: 'not allowed' } : { result: { stdout: 'ok', stderr: '', interrupted: false } }) as never)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(75)
+    const failed = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(failed.isError).toBe(true)
+    expect((failed.context ?? []).join('\n')).toContain('75% of the way to auto-compaction')
+    isDenied = false
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('a threshold that could not be read is tried again at the next call', async ($, on) => {
+    const fill = contextFill()
+    let isBreakdownBroken = true
+    world(on, {
+      usage: args => {
+        if (args.breakdown !== undefined && isBreakdownBroken) throw new Error('breakdown unavailable')
+        return fill.usage()
+      },
+    })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(73)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+    isBreakdownBroken = false
+    const next = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect((next.context ?? []).join('\n')).toContain('73% of the way')
+  })
+
+  test('a new window re-reads the threshold, and a failure to read the fill is logged once', async ($, on) => {
+    let window = WINDOW
+    let threshold = COMPACT_AT
+    let isUsageBroken = false
+    const breakdownReads: number[] = []
+    const { logs } = world(on, {
+      usage: args => {
+        if (isUsageBroken) throw new Error('usage unavailable')
+        if (args.breakdown !== undefined) breakdownReads.push(window)
+        const breakdown = { autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: true }
+        return { startedAt: 0, context: { tokens: 150000, window, percent: 15, breakdown }, rateLimits: [] }
+      },
+    })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    threshold = 1000000
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(breakdownReads).toEqual([WINDOW])
+    window = 200000
+    threshold = 160000
+    const switched = await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(breakdownReads).toEqual([WINDOW, 200000])
+    expect((switched.context ?? []).join('\n')).toContain('94% of the way')
+    isUsageBroken = true
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(logs.filter(line => line.includes('not watched for now')).length).toBe(1)
+  })
+
+  test('with auto-compaction off, no note is raised', async ($, on) => {
+    const fill = contextFill('off')
+    world(on, { usage: fill.usage })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(90)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('off, the context is not watched', async ($, on) => {
+    const fill = contextFill()
+    world(on, { store: { [STORE_ENABLED]: false }, usage: fill.usage })
+    passingBash(on)
+    await $.session.start({ cwd: '/work', surface: null, source: 'startup' } as never)
+    fill.set(90)
+    expect((await $.tool.call({ tool: 'Bash', command: 'ls' })).context ?? []).toEqual([])
+  })
+
+  test('/lean shows the session figures, and a host without them still gets the report', async ($, on) => {
+    let isUsageBroken = false
+    world(on, {
+      usage: () => {
+        if (isUsageBroken) throw new Error('no usage here')
+        return { startedAt: 0, context: { tokens: 90000, window: WINDOW, percent: 9, breakdown: { autoCompactThreshold: COMPACT_AT, rawMaxTokens: 400000, isAutoCompactEnabled: true } }, rateLimits: [], cost: { usd: 2 } }
+      },
+    })
+    const report = async () => String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+    expect(await report()).toContain('Context: 90.0k tokens, 45% of the way to auto-compaction at 200k (1M window)')
+    isUsageBroken = true
+    const fallback = await report()
+    expect(fallback).toContain('This session:')
+    expect(fallback).not.toContain('Context:')
+  })
+})
+
+describe('status line and turn summary', () => {
+  const STATUS_LINE = { plugin: PLUGIN_NAME, surface: 'terminal', component: 'StatusLine' } as const
+  const TURN_END = { reason: 'answer', answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1' }
+  const props = (text: string | null, maxRows = 5) => ({ text, isManaged: false, isWorking: false, maxRows, columns: 120 })
+
+  test('the line says the plugin is on, then shows the saving once an output is trimmed', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: testOutput(400), stderr: '', interrupted: false } }) as never)
+    const ui = await $.ui.mount({ ...STATUS_LINE, props: props(null) } as never)
+    expect((await ui.find({ text: /nothing to trim yet/ }))?.text).toContain('lean-context ✓ on')
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((await ui.find({ text: /tokens saved/ }))?.text).toMatch(/^lean-context ✓ ~[\d.]+k? tokens saved · 1 output trimmed$/)
+    await ui.unmount()
+  })
+
+  test("beside the person's own status command a row is added; a full line is left to that command", async ($, on) => {
+    world(on)
+    const ui = await $.ui.mount({ ...STATUS_LINE, props: props('main · 3 files changed') } as never)
+    expect(await ui.find({ text: /lean-context/ })).toBeDefined()
+    await ui.unmount()
+    const full = await $.ui.mount({ ...STATUS_LINE, props: props('one\ntwo', 2) } as never)
+    expect(await full.find({ text: /lean-context/ })).toBeUndefined()
+    await full.unmount()
+  })
+
+  test('a main turn that saved 5k tokens or more ends with one dim line; a subagent turn never', async ($, on) => {
+    const { logs } = world(on)
+    on('turn.complete', () => ({ text: 'done' }) as never)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: testOutput(3000), stderr: '', interrupted: false } }) as never)
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.turn.complete({ ...TURN_END, agentId: 'agent-1' } as never)
+    expect(logs.filter(line => line.includes('this turn'))).toEqual([])
+    await $.turn.complete(TURN_END as never)
+    expect(logs.filter(line => line.includes('this turn')).length).toBe(1)
+    await $.turn.complete(TURN_END as never)
+    expect(logs.filter(line => line.includes('this turn')).length).toBe(1)
   })
 })

@@ -1,10 +1,11 @@
 // Wiring only: which event each part of the plugin hooks, and in what order.
 // The behaviour lives in the modules it imports.
 
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, ToolCallResult } from 'claude-code'
 
 import { routeAgent } from './agent-router'
 import { shapeBashRun } from './bash-pipeline'
+import { registerStatusBar } from './status-bar'
 import { condensePolicy } from './command-policy'
 import {
   COMMAND,
@@ -36,7 +37,9 @@ import {
 } from './read-outline'
 import { pruneLogs, recoverStatus } from './saved-output'
 import {
+  followContextFill,
   flushLedger,
+  forgetCompaction,
   forgetEnabled,
   isEnabled,
   note,
@@ -46,9 +49,43 @@ import {
   restoreLedger,
   session,
   setEnabled,
+  takeTurnSummary,
+  takeContextNote,
   track,
 } from './state'
 import { failureSignature, normalizeAction } from './stuck'
+import { formatUsage } from './usage-report'
+
+// Who made a tool call: the model's own calls come from the engine; a plugin's
+// own `$.tool.call` never shows the model its context, so it must not take the note.
+const MODEL_CALL_ORIGIN = 'engine'
+
+/** Where the call was made: by the model (engine origin) in the main loop, or elsewhere. */
+type CallSite = { readonly agentId: string | undefined; readonly origin: string }
+
+/** A Bash or Read result of the model's main loop carries the queued context note, once; a subagent's never does. */
+async function withContextNote<T extends string>(
+  $: EngineInterface,
+  ran: ToolCallResult<T>,
+  site: CallSite,
+): Promise<ToolCallResult<T>> {
+  const isModelMainLoop = site.agentId === undefined && site.origin === MODEL_CALL_ORIGIN
+  if (ran.deny !== undefined || !isModelMainLoop || !(await isEnabled($))) return ran
+  await followContextFill($)
+  const contextNote = takeContextNote()
+  if (contextNote === undefined) return ran
+  return { ...ran, context: [...(ran.context ?? []), contextNote] }
+}
+
+/** Claude Code's session figures for `/lean`; none when the host cannot give them. */
+async function usageLines($: EngineInterface): Promise<string[]> {
+  try {
+    return formatUsage(await $.session.usage({ breakdown: 'summary' }))
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: the session figures were not available: ${String(error)}`)
+    return []
+  }
+}
 
 /** The outline note for a whole-file Read worth one, else undefined. */
 async function outlineFor($: EngineInterface, path: string): Promise<string | undefined> {
@@ -75,12 +112,13 @@ async function runCommand($: EngineInterface, args: string): Promise<{ text: str
   const isOn = await isEnabled($)
   // Off, the prompt-side parts stand down on purpose, so whether they were reached says nothing.
   const report = formatReport(session.ledger, lifetime, isOn, isOn ? formatReach(session.reach) : [])
-  return { text: report, isTextDisplayOnly: true }
+  return { text: [report, ...(await usageLines($))].join('\n'), isTextDisplayOnly: true }
 }
 
 /** Housekeeping that must never stop a session from starting: each part logs its own failure. */
 async function startSession($: EngineInterface): Promise<void> {
   forgetEnabled()
+  forgetCompaction()
   await restoreLedger($)
   await pruneLogs($).catch(error => $.ui.log(`${PLUGIN_NAME}: old full logs were not cleaned up: ${String(error)}`))
 }
@@ -153,9 +191,23 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // One dim line after a main turn that saved enough to mention.
+  on('turn.complete', async ($, e, next) => {
+    const answered = await next(e)
+    if (e.agentId === undefined && (await isEnabled($))) {
+      const summary = takeTurnSummary()
+      if (summary !== undefined) $.ui.log(summary)
+    }
+    return answered
+  })
+
+  registerStatusBar(on)
+
   on('session.compact', async ($, e, next) => {
     // The earlier outputs are gone after this, so a repeat is no longer one.
     session.lastRuns.delete(e.agentId ?? MAIN_LOOP)
+    // A queued context note speaks of the fill before the summary.
+    if (e.agentId === undefined) forgetCompaction()
     if (!(await isEnabled($))) return next(e)
     const instructions = [e.instructions, COMPACT_INSTRUCTIONS].filter(Boolean).join('\n\n')
     return next({ ...e, instructions })
@@ -163,12 +215,12 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const isWholeFile = e.offset === undefined && e.limit === undefined && e.pages === undefined && e.allow_large !== true
-    if (!isWholeFile || !(await isEnabled($))) return next(e)
+    if (!isWholeFile || !(await isEnabled($))) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
     const outlineText = await outlineFor($, e.file_path).catch(() => undefined)
-    if (outlineText === undefined) return next(e)
+    if (outlineText === undefined) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
     const ran = await next({ ...e, offset: 1, limit: OUTLINE_HEAD_LINES })
     if (ran.deny !== undefined || ran.isError === true) return ran
-    return { ...ran, context: [...(ran.context ?? []), outlineText] }
+    return withContextNote($, { ...ran, context: [...(ran.context ?? []), outlineText] }, { agentId: e.agentId, origin: next.origin.plugin })
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
@@ -187,8 +239,8 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const isMarkable =
       condensePolicy(e.command) === 'runner' && canMarkExit(e.command, e.run_in_background === true)
-    if (!isMarkable || !(await isEnabled($))) return next(e)
-    return next({ ...e, command: withExitMarker(e.command) })
+    if (!isMarkable || !(await isEnabled($))) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
+    return withContextNote($, await next({ ...e, command: withExitMarker(e.command) }), { agentId: e.agentId, origin: next.origin.plugin })
   })
 
   on('tool.run', { tool: 'Edit' }, async ($, e, next) => {

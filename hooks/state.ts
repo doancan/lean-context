@@ -10,7 +10,8 @@ import {
   STORE_ENABLED,
   STORE_LIFETIME,
 } from './config'
-import { EMPTY_LEDGER, formatStatus, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers } from './ledger'
+import { advanceContextGuard, compactionFill, compactionThreshold, NO_CONTEXT_WARNING } from './context-guard'
+import { EMPTY_LEDGER, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers, turnSummary } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { EMPTY_REACH, type Reach } from './reach'
 import type { LastRun } from './repeat-guard'
@@ -18,6 +19,8 @@ import { EMPTY_TRACKER, recordAttempt, type StuckTracker } from './stuck'
 
 export const session = {
   ledger: EMPTY_LEDGER,
+  /** The tally when the last main turn ended, for the turn summary. */
+  turnStart: EMPTY_LEDGER,
   trackers: new Map<string, StuckTracker>(),
   /** The last non-read command each loop ran, for the repeat guard. */
   lastRuns: new Map<string, LastRun>(),
@@ -27,6 +30,14 @@ export const session = {
   restoring: undefined as Promise<void> | undefined,
   /** The switch as last read from the store; undefined until read. */
   enabled: undefined as boolean | undefined,
+  /** The context level last warned at (see context-guard). */
+  contextWarnedAt: NO_CONTEXT_WARNING,
+  /** A context note waiting for the next main-loop Bash or Read result. */
+  pendingContextNote: undefined as string | undefined,
+  /** The compaction threshold as last read, keyed by the window it was read for. */
+  compaction: undefined as { readonly window: number; readonly threshold: number | undefined } | undefined,
+  /** Whether a failure to read the context fill was logged, so it is logged once. */
+  isFillFailureLogged: false,
 }
 
 // A literal, as `$.state` requires; it must equal PLUGIN_NAME (the engine refuses another plugin's key).
@@ -46,6 +57,8 @@ export function forgetEnabled(): void {
 export async function setEnabled($: EngineInterface, isOn: boolean): Promise<void> {
   await $.store.set(STORE_ENABLED, isOn)
   session.enabled = isOn
+  // The status line reads the switch too; it is not a `$.state` value, so redraw it here.
+  $.ui.invalidate('ui.render')
 }
 
 export function noteReach(change: (current: Reach) => Reach): void {
@@ -65,19 +78,31 @@ async function takeBackLedger($: EngineInterface): Promise<void> {
   try {
     const { value } = await $.state.get(LEDGER_REF)
     session.ledger = mergeLedgers(ledgerFrom(value), session.ledger)
-    $.ui.status(formatStatus(session.ledger))
+    session.turnStart = session.ledger
   } catch (error) {
     // Never rejects: this promise is shared by every later change.
     await Promise.resolve($.ui.log(`${PLUGIN_NAME}: the session tally was not restored: ${String(error)}`)).catch(() => undefined)
   }
 }
 
-/** Changes the session tally, shows it, and keeps it for a reload. */
+/** Changes the session tally and keeps it in `$.state`, where the status line reads it. */
 export async function note($: EngineInterface, change: (current: Ledger) => Ledger): Promise<void> {
   await restoreLedger($)
   session.ledger = change(session.ledger)
-  $.ui.status(formatStatus(session.ledger))
   await keepForReload($, session.ledger)
+}
+
+/** The tally as kept in `$.state`; read while drawing, it redraws the reader on each change. */
+export async function readKeptLedger($: EngineInterface): Promise<Ledger> {
+  const { value } = await $.state.get(LEDGER_REF)
+  return ledgerFrom(value)
+}
+
+/** The summary of the main turn that just ended, when it saved enough to mention. */
+export function takeTurnSummary(): string | undefined {
+  const summary = turnSummary(session.turnStart, session.ledger)
+  session.turnStart = session.ledger
+  return summary
 }
 
 async function keepForReload($: EngineInterface, ledger: Ledger): Promise<boolean> {
@@ -111,7 +136,7 @@ export async function flushLedger($: EngineInterface): Promise<void> {
     const { isSet } = await $.store.set(STORE_LIFETIME, mergeLedgers(ledgerFrom(value), pending), { ifVersion: version })
     if (isSet) {
       session.ledger = EMPTY_LEDGER
-      $.ui.status(undefined)
+      session.turnStart = EMPTY_LEDGER
       return
     }
   }
@@ -122,7 +147,7 @@ export async function flushLedger($: EngineInterface): Promise<void> {
 export async function resetLedger($: EngineInterface): Promise<void> {
   session.restoring = Promise.resolve()
   session.ledger = EMPTY_LEDGER
-  $.ui.status(undefined)
+  session.turnStart = EMPTY_LEDGER
   await keepForReload($, EMPTY_LEDGER)
 }
 
@@ -150,4 +175,66 @@ export async function track(
 export function rememberRun(loop: string, run: LastRun): void {
   if (!session.lastRuns.has(loop) && session.lastRuns.size >= MAX_TRACKED_LOOPS) session.lastRuns.clear()
   session.lastRuns.set(loop, run)
+}
+
+/** Follows the context fill; a level crossed queues its note, a fill below the re-arm level drops a stale one. */
+function noteContextFill(percent: number | undefined): void {
+  const step = advanceContextGuard(session.contextWarnedAt, percent)
+  session.contextWarnedAt = step.warnedAt
+  if (step.note !== undefined) session.pendingContextNote = step.note
+  else if (step.warnedAt === NO_CONTEXT_WARNING) session.pendingContextNote = undefined
+}
+
+/** The queued context note, handed out once. */
+export function takeContextNote(): string | undefined {
+  const pending = session.pendingContextNote
+  session.pendingContextNote = undefined
+  return pending
+}
+
+/** Forgets the levels warned at and any queued note: after a compaction, or at a new session. */
+function resetContextGuard(): void {
+  session.contextWarnedAt = NO_CONTEXT_WARNING
+  session.pendingContextNote = undefined
+}
+
+/**
+ * Claude Code's auto-compaction threshold, read once per window (a model change
+ * moves it) from its locally estimated breakdown, which sends no request.
+ * Undefined when auto-compaction is off or the host gives no breakdown.
+ */
+export async function compactionThresholdFor($: EngineInterface, window: number): Promise<number | undefined> {
+  if (session.compaction?.window === window) return session.compaction.threshold
+  // A failed read throws to the caller and is not kept, so the next call tries again.
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  const threshold = context.breakdown === undefined ? undefined : compactionThreshold(context.breakdown)
+  session.compaction = { window, threshold }
+  return threshold
+}
+
+/**
+ * A new session (a resume or `/clear` included) or a compaction reads the
+ * threshold afresh (auto-compaction may have been turned off) and starts unwarned.
+ */
+export function forgetCompaction(): void {
+  session.compaction = undefined
+  session.isFillFailureLogged = false
+  resetContextGuard()
+}
+
+/**
+ * Reads the context fill as of the last response and queues a note for a level
+ * crossed. Called at each main-loop Bash or Read call: Claude Code measures the
+ * session only at the end of a user turn, too late inside a long one.
+ * `$.session.usage()` without a breakdown is free.
+ */
+export async function followContextFill($: EngineInterface): Promise<void> {
+  try {
+    const { context } = await $.session.usage()
+    noteContextFill(compactionFill(context.tokens, await compactionThresholdFor($, context.window)))
+  } catch (error) {
+    if (session.isFillFailureLogged) return
+    session.isFillFailureLogged = true
+    $.ui.log(`${PLUGIN_NAME}: the context fill or compaction threshold was not available, so the context is not watched for now: ${String(error)}`)
+  }
 }

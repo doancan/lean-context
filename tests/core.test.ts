@@ -4,9 +4,12 @@ import { routeAgent } from '../hooks/agent-router'
 import { condensePolicy } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
+import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
 import { canMarkExit, readExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
+import { EMPTY_LEDGER, statusLine, turnSummary } from '../hooks/ledger'
 import { checkRepeat } from '../hooks/repeat-guard'
+import { formatUsage } from '../hooks/usage-report'
 import { EMPTY_TRACKER, failureSignature, recordAttempt } from '../hooks/stuck'
 import { exitLine } from './helpers'
 
@@ -203,5 +206,125 @@ describe('read outline', () => {
     expect(outline('# Title\ntext\n## Part', 'doc.md')).toContain('3  ## Part')
     expect(isOutlineable('data.json')).toBe(false)
     expect(isOutlineable('src/app.swift')).toBe(true)
+  })
+})
+
+describe('context guard', () => {
+  const step = (warnedAt: number, percent: number | undefined) => advanceContextGuard(warnedAt, percent)
+
+  test('warns once as the context crosses 70% and once at 85%', () => {
+    expect(step(NO_CONTEXT_WARNING, 50).note).toBeUndefined()
+    const at72 = step(NO_CONTEXT_WARNING, 72)
+    expect(at72.note).toContain('72% of the way to auto-compaction')
+    expect(step(at72.warnedAt, 78).note).toBeUndefined()
+    const at86 = step(at72.warnedAt, 86)
+    expect(at86.note).toContain('will run soon')
+    expect(step(at86.warnedAt, 93).note).toBeUndefined()
+  })
+
+  test('a jump past both levels gives only the later note, and a compaction re-arms both', () => {
+    const jump = step(NO_CONTEXT_WARNING, 91)
+    expect(jump.note).toContain('will run soon')
+    expect(step(jump.warnedAt, 55).warnedAt).toBe(jump.warnedAt)
+    const compacted = step(jump.warnedAt, 22)
+    expect(compacted.warnedAt).toBe(NO_CONTEXT_WARNING)
+    expect(step(compacted.warnedAt, 71).note).toContain('71% of the way')
+  })
+
+  test('fill is measured against the compaction threshold, not the window', () => {
+    expect(compactionFill(280000, 367000)).toBe(76)
+    expect(compactionFill(undefined, 367000)).toBeUndefined()
+    expect(compactionFill(280000, undefined)).toBeUndefined()
+    expect(compactionFill(280000, 0)).toBeUndefined()
+  })
+
+  test('an unmeasured context changes nothing, and no note tells the model to stop', () => {
+    expect(step(70, undefined)).toEqual({ warnedAt: 70 })
+    for (const percent of [72, 88]) expect(step(NO_CONTEXT_WARNING, percent).note).not.toMatch(/wrap up|stop|finish/i)
+  })
+})
+
+describe('usage report', () => {
+  const breakdown = (threshold: number | undefined) =>
+    ({ autoCompactThreshold: threshold, rawMaxTokens: 400000, isAutoCompactEnabled: threshold !== undefined }) as never
+
+  test('shows Claude Code figures, labelled as such, with fill against the compaction threshold', () => {
+    const lines = formatUsage({
+      startedAt: 0,
+      context: { tokens: 39400, window: 1000000, percent: 4, breakdown: breakdown(367000) },
+      rateLimits: [],
+      cost: { usd: 1.234 },
+      promptCache: { isWarm: true, ttl: '1h', lastMissCauses: ['ttl_expired_5m', 'tools_changed'] },
+    })
+    expect(lines.join('\n')).toContain("Claude Code's figures")
+    expect(lines).toContain('  Context: 39.4k tokens, 11% of the way to auto-compaction at 367k (1M window)')
+    expect(lines).toContain('  Cost so far: $1.23 (estimate)')
+    expect(lines).toContain('  Prompt cache: warm, 1h TTL; last misses: ttl_expired_5m, tools_changed')
+  })
+
+  test('says what is not known rather than inventing it', () => {
+    const unmeasured = formatUsage({ startedAt: 0, context: { window: 1000000 }, rateLimits: [], cost: { usd: 0.5, hasUnknownPrice: true } })
+    expect(unmeasured).toContain('  Context: not measured yet (1M window)')
+    expect(unmeasured).toContain('  Cost so far: at least $0.50 (estimate)')
+    expect(unmeasured.join('\n')).not.toContain('Prompt cache')
+    const noBreakdown = formatUsage({ startedAt: 0, context: { tokens: 1500, window: 200000, percent: 1 }, rateLimits: [] })
+    expect(noBreakdown).toContain('  Context: 1.5k tokens (200k window)')
+    const autoOff = formatUsage({ startedAt: 0, context: { tokens: 1500, window: 200000, percent: 1, breakdown: breakdown(undefined) }, rateLimits: [] })
+    expect(autoOff).toContain('  Context: 1.5k tokens; auto-compaction is off (200k window)')
+  })
+})
+
+describe('status line', () => {
+  const ledger = (fields: Partial<typeof EMPTY_LEDGER>) => ({ ...EMPTY_LEDGER, ...fields })
+
+  test('says the plugin is on before anything is trimmed, and how to turn it back on when off', () => {
+    expect(statusLine(EMPTY_LEDGER, true)).toEqual({ lead: 'lean-context ✓ on', detail: 'nothing to trim yet', isSaving: false })
+    expect(statusLine(ledger({ condensedCalls: 3, charsBefore: 9000, charsAfter: 1000 }), false))
+      .toEqual({ lead: 'lean-context off', detail: '/lean on turns it back on', isSaving: false })
+  })
+
+  test('shows tokens saved as an estimate, with what was done, and no share that could read as session-wide', () => {
+    const line = statusLine(ledger({ condensedCalls: 7, charsBefore: 60000, charsAfter: 10400, routedAgents: 2 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ ~12.4k tokens saved', detail: '7 outputs trimmed · 2 agents routed', isSaving: true })
+    expect(`${line.lead} ${line.detail}`).not.toContain('%')
+  })
+
+  test('shows what was saved, and separately what was kept past the preview, never netting one against the other', () => {
+    const line = statusLine(ledger({ condensedCalls: 3, charsBefore: 42000, charsAfter: 13912, charsExtra: 3912 }), true)
+    expect(line).toEqual({
+      lead: 'lean-context ✓ ~8.0k tokens saved',
+      detail: "3 outputs trimmed · ~978 tokens kept past Claude Code's preview",
+      isSaving: true,
+    })
+  })
+
+  test('an output fuller than the preview alone is no saving and no failure, only a neutral count', () => {
+    const line = statusLine(ledger({ condensedCalls: 1, charsBefore: 2000, charsAfter: 5912, charsExtra: 3912 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ on', detail: "1 output trimmed · ~978 tokens kept past Claude Code's preview", isSaving: false })
+    expect(`${line.lead} ${line.detail}`).not.toMatch(/fail|added|warn/i)
+  })
+
+  test('counts in the singular and leaves out what did not happen', () => {
+    const line = statusLine(ledger({ routedAgents: 1, stuckNudges: 1 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ on', detail: '1 agent routed · 1 loop nudge', isSaving: false })
+  })
+})
+
+describe('turn summary', () => {
+  const before = { ...EMPTY_LEDGER, condensedCalls: 2, charsBefore: 10000, charsAfter: 2000 }
+
+  test('a turn that saved 5k tokens or more gets one line', () => {
+    const after = { ...before, condensedCalls: 5, charsBefore: 50000, charsAfter: 9200 }
+    expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
+  })
+
+  test('a smaller saving, or only output kept past the preview, gets none', () => {
+    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 20000, charsAfter: 3000 })).toBeUndefined()
+    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 12000, charsAfter: 30000, charsExtra: 20000 })).toBeUndefined()
+  })
+
+  test('output kept past the preview in the same turn does not shrink the saving it reports', () => {
+    const after = { ...before, condensedCalls: 5, charsBefore: 52000, charsAfter: 19200, charsExtra: 8000 }
+    expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
   })
 })

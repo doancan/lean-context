@@ -1,6 +1,6 @@
 # Benchmark
 
-How the numbers in the README were measured, with every run's raw result.
+How the numbers in the README were measured, with every run's raw result. They were measured with 1.0.0; a wider benchmark of 1.1.0 is in progress.
 
 ## Method
 

@@ -3,6 +3,9 @@ export type Ledger = {
   readonly condensedCalls: number
   readonly charsBefore: number
   readonly charsAfter: number
+  // How much more than Claude Code's own view the plugin showed, summed over the
+  // outputs where it showed more (errors and a tail kept past a short preview).
+  readonly charsExtra: number
   readonly routedAgents: number
   readonly stuckNudges: number
 }
