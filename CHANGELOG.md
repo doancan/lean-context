@@ -26,6 +26,10 @@ out the ones it has nothing for:
 
 - The status line is drawn by the plugin: green while it reports a saving, dim otherwise, with no warning mark and the name shown once. It is there from the start of a session, shows tokens saved and what was done (outputs trimmed, agents routed, loop nudges), and no longer shows a percentage that could read as session-wide. Output shown beyond Claude Code's preview (errors and a tail kept on purpose) is counted on its own as tokens kept past the preview, in the status line and in `/lean`, and is no longer netted against the saving; `/lean` no longer shows a percentage either. A tally stored by 1.0 is read the same way.
 
+### Fixed
+
+- The stated minimum Claude Code version was too old for the plugin to load. It is now 2.1.333, and every change is tested against it.
+
 ## [1.0.0] - 2026-12-18
 
 First public release.

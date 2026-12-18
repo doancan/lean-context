@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, against the newest Claude Code, so an API change shows up before users meet it.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Claude Code releases the plugin is checked against; its test kit and plugin
+  # types ship inside the CLI. MINIMUM is the oldest release README.md promises
+  # (change both together); CURRENT is the release the plugin is developed on.
+  CLAUDE_CODE_MINIMUM: 2.1.333
+  CLAUDE_CODE_CURRENT: 2.1.351
+  DISABLE_AUTOUPDATER: "1"
+  DISABLE_TELEMETRY: "1"
+
+jobs:
+  check:
+    name: Validate and test (${{ matrix.claude-code }} Claude Code)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: true
+      matrix:
+        claude-code: [minimum, current]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Choose the Claude Code version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          WHICH: ${{ matrix.claude-code }}
+        run: |
+          if [ "$WHICH" = minimum ]; then
+            version=$CLAUDE_CODE_MINIMUM
+          elif [ "$EVENT" = schedule ]; then
+            version=$(npm view @anthropic-ai/claude-code version)
+          else
+            version=$CLAUDE_CODE_CURRENT
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Claude Code
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/claude-code
+          key: claude-code-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.value }}
+
+      - name: Install Claude Code
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: npm install --prefix "$RUNNER_TEMP/claude-code" --no-audit --no-fund "@anthropic-ai/claude-code@$VERSION"
+
+      - name: Put Claude Code on the path
+        run: |
+          echo "$RUNNER_TEMP/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/claude-code/node_modules/.bin/claude" --version
+
+      # Manifests, hooks and a full type-check of hooks/, tests/ and types/;
+      # warnings fail the build.
+      - name: Validate
+        run: claude plugin validate --strict .
+
+      - name: Test
+        run: claude plugin test .

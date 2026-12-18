@@ -1,5 +1,7 @@
 # lean-context
 
+[![CI](https://github.com/doancan/lean-context/actions/workflows/ci.yml/badge.svg)](https://github.com/doancan/lean-context/actions/workflows/ci.yml)
+
 A Claude Code plugin that keeps long sessions lean and on track. It works in every session once installed, with no command to run.
 
 Long test runs, builds and retries fill the context window fast. lean-context cuts that down without hiding what matters: every failure reaches the model with its context, the full output is always one `grep` away, and a failed command is never reported as a pass.
@@ -19,7 +21,7 @@ Every run in both arms fixed the bug, passed the project's own check and left th
 
 ## Install
 
-Requires Claude Code 2.1.275 or later. At the prompt of a terminal session:
+Requires Claude Code 2.1.333 or later. At the prompt of a terminal session:
 
 ```
 /plugin install lean-context --marketplace doancan/lean-context
@@ -78,42 +80,20 @@ There is nothing to call. In the terminal, a line under the prompt says the plug
 - A saved output past 8 MiB is read as its first and last 4 MiB, with a line naming the file for the middle, so the hook stays well inside its 10-second budget.
 - The on/off switch is read from the store once per prompt, not once per hook, and `/lean on|off` takes effect at once. A stored tally that is missing or corrupt counts as zero.
 
-## Project layout
+## Documentation
 
-- `hooks/condense.ts`: the condenser, with a failure and a success profile.
-- `hooks/command-policy.ts`: which commands are runners, content reads or neither.
-- `hooks/exit-marker.ts`: the exit-status line appended to runner commands.
-- `hooks/status-bar.tsx`: the line under the prompt.
-- `hooks/repeat-guard.ts`: the unchanged re-run check.
-- `hooks/read-outline.ts`: the outline of a long file.
-- `hooks/stuck.ts`: the loop tracker.
-- `hooks/agent-router.ts`: model routing and the report contract.
-- `hooks/context-guard.ts`: the context fill notes.
-- `hooks/usage-report.ts`: Claude Code's session figures in `/lean`.
-- `hooks/context-diet.ts`: the listing and tool-schema diet.
-- `hooks/guidance.ts`: the system-prompt section and the compaction instructions.
-- `hooks/ledger.ts`: the tallies.
-- `hooks/reach.ts`: whether the prompt-side parts ran.
-- `hooks/config.ts`: shared names and limits.
-- `hooks/state.ts`: the in-memory state, the switch, and the tallies' persistence.
-- `hooks/saved-output.ts`: reading Claude Code's saved outputs, writing and pruning full logs.
-- `hooks/bash-pipeline.ts`: what a finished Bash call shows the model.
-- `hooks/register.ts`: wiring only.
-- `types/index.d.ts`: the `$.state` contract.
-- `tests/`: unit and hook tests.
-- `docs/benchmark.md`: how the results were measured.
+How the plugin is built, what it stores (and that it sends nothing), the design decisions behind it, troubleshooting and the release procedure are in [docs/](docs/README.md).
 
 ## Development
 
-Run the plugin from a working copy, then the test suite:
+See [CONTRIBUTING.md](CONTRIBUTING.md). The two checks CI runs, against the oldest supported and the current Claude Code:
 
 ```
-claude --plugin-dir /path/to/lean-context
-claude plugin test /path/to/lean-context
-claude plugin validate /path/to/lean-context
+claude plugin validate --strict .
+claude plugin test .
 ```
 
-Claude Code writes the type definitions to `.claude-plugin/types/` when it loads the plugin; `tsc -p .` then type-checks it against them.
+Security issues: see [SECURITY.md](SECURITY.md).
 
 ## License
 
