@@ -7,6 +7,7 @@ import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWE
 import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
 import { canMarkExit, readExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
+import { EMPTY_LEDGER, statusLine, turnSummary } from '../hooks/ledger'
 import { checkRepeat } from '../hooks/repeat-guard'
 import { formatUsage } from '../hooks/usage-report'
 import { EMPTY_TRACKER, failureSignature, recordAttempt } from '../hooks/stuck'
@@ -270,5 +271,45 @@ describe('usage report', () => {
     expect(noBreakdown).toContain('  Context: 1.5k tokens (200k window)')
     const autoOff = formatUsage({ startedAt: 0, context: { tokens: 1500, window: 200000, percent: 1, breakdown: breakdown(undefined) }, rateLimits: [] })
     expect(autoOff).toContain('  Context: 1.5k tokens; auto-compaction is off (200k window)')
+  })
+})
+
+describe('status line', () => {
+  const ledger = (fields: Partial<typeof EMPTY_LEDGER>) => ({ ...EMPTY_LEDGER, ...fields })
+
+  test('says the plugin is on before anything is trimmed, and how to turn it back on when off', () => {
+    expect(statusLine(EMPTY_LEDGER, true)).toEqual({ lead: 'lean-context ✓ on', detail: 'nothing to trim yet', isSaving: false })
+    expect(statusLine(ledger({ condensedCalls: 3, charsBefore: 9000, charsAfter: 1000 }), false))
+      .toEqual({ lead: 'lean-context off', detail: '/lean on turns it back on', isSaving: false })
+  })
+
+  test('shows tokens saved as an estimate, with what was done, and no share that could read as session-wide', () => {
+    const line = statusLine(ledger({ condensedCalls: 7, charsBefore: 60000, charsAfter: 10400, routedAgents: 2 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ ~12.4k tokens saved', detail: '7 outputs trimmed · 2 agents routed', isSaving: true })
+    expect(`${line.lead} ${line.detail}`).not.toContain('%')
+  })
+
+  test('a fuller output than Claude Code would have shown is called extra detail, not a saving or a warning', () => {
+    const line = statusLine(ledger({ condensedCalls: 1, charsBefore: 2000, charsAfter: 5912 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ ~978 tokens of extra failure detail kept', detail: '1 output trimmed', isSaving: false })
+  })
+
+  test('counts in the singular and leaves out what did not happen', () => {
+    const line = statusLine(ledger({ routedAgents: 1, stuckNudges: 1 }), true)
+    expect(line).toEqual({ lead: 'lean-context ✓ on', detail: '1 agent routed · 1 loop nudge', isSaving: false })
+  })
+})
+
+describe('turn summary', () => {
+  const before = { ...EMPTY_LEDGER, condensedCalls: 2, charsBefore: 10000, charsAfter: 2000 }
+
+  test('a turn that saved 5k tokens or more gets one line', () => {
+    const after = { ...before, condensedCalls: 5, charsBefore: 50000, charsAfter: 9200 }
+    expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
+  })
+
+  test('a smaller saving, or extra detail, gets none', () => {
+    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 20000, charsAfter: 3000 })).toBeUndefined()
+    expect(turnSummary(before, { ...before, condensedCalls: 3, charsBefore: 12000, charsAfter: 30000 })).toBeUndefined()
   })
 })

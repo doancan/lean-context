@@ -44,7 +44,7 @@ Restart Claude Code to load the new version. To remove it: `claude plugin uninst
 
 ## Usage
 
-There is nothing to call. The status line shows the share of output saved, and one command reports and controls the rest:
+There is nothing to call. In the terminal, a line under the prompt says the plugin is on and, once it has trimmed an output, the tokens saved so far (green) and what it did (dim), for example `lean-context ✓ ~12.4k tokens saved · 7 outputs trimmed · 2 agents routed`. Tokens are estimated at four characters each. A turn that saved 5k tokens or more ends with one dim line saying so. One command reports and controls the rest:
 
 | Command | Effect |
 | --- | --- |
@@ -66,7 +66,7 @@ There is nothing to call. The status line shows the share of output saved, and o
 | Context guard | `tool.call` on Bash and Read | At each Bash or Read call of the main conversation, reads how far the context is toward Claude Code's auto-compaction threshold (set by Claude Code, often far below the model's window). The first call past 70% carries a one-line note: keep what is added small, read ranges, hand wide searches to a subagent. Past 85% a second note asks to keep the plan, open items and file:line references written down so they survive compaction. Both notes re-arm after a compaction; subagents never get them, and with auto-compaction off there are none. |
 | Compaction | `session.compact` | The summarizer is told to keep the task, decisions, changed files, open failures with file:line, the verify commands and the full-output log paths. |
 | Guidance | `prompt.compose` | One constant system-prompt section: work lean, stop loops, hold an architectural quality bar, verify before calling work done. It is constant so the prompt cache holds. |
-| Ledger | status line, `/lean` | The status line shows the share and tokens saved. `/lean` reports this session and all sessions, and `/lean reset` clears the tallies. The session tally survives a hot reload of the plugin; at session end it is added to the lifetime tally with a conditional write, so two sessions ending together do not lose each other's numbers. |
+| Ledger | `ui.render` on the status line, `turn.complete`, `/lean` | The status line shows the tokens saved and what was done; it shows no percentage, because the plugin's share is of the outputs it trimmed, not of the session. When the plugin showed more than Claude Code's short preview of a saved output (a failure's detail, kept on purpose), the line says so instead of counting it as a saving. A settings `statusLine` command and other plugins keep their rows above it. `/lean` reports this session and all sessions, and `/lean reset` clears the tallies. The session tally survives a hot reload of the plugin; at session end it is added to the lifetime tally with a conditional write, so two sessions ending together do not lose each other's numbers. |
 | Reach report | `/lean` | While on, says whether the prompt guidance and context diet took effect. On a Team or Enterprise account an organization's policy plugin can answer the prompt events above user plugins; lean-context then reports "not reached this session" and does not work around it. Output condensing, the loop guard and agent routing still run there. |
 | Log retention | `session.start` | At each session start, keeps the newest 200 full logs in the session scratchpad and removes older ones (a single long session can pass 200 until the next start). Only regular `bash-*.log` files of its own are touched. |
 
@@ -82,7 +82,8 @@ There is nothing to call. The status line shows the share of output saved, and o
 
 - `hooks/condense.ts`: the condenser, with a failure and a success profile.
 - `hooks/command-policy.ts`: which commands are runners, content reads or neither.
-- `hooks/exit-marker.ts`: the status line appended to runner commands.
+- `hooks/exit-marker.ts`: the exit-status line appended to runner commands.
+- `hooks/status-bar.tsx`: the line under the prompt.
 - `hooks/repeat-guard.ts`: the unchanged re-run check.
 - `hooks/read-outline.ts`: the outline of a long file.
 - `hooks/stuck.ts`: the loop tracker.

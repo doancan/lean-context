@@ -617,3 +617,42 @@ describe('context guard', () => {
     expect(fallback).not.toContain('Context:')
   })
 })
+
+describe('status line and turn summary', () => {
+  const STATUS_LINE = { plugin: PLUGIN_NAME, surface: 'terminal', component: 'StatusLine' } as const
+  const TURN_END = { reason: 'answer', answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1' }
+  const props = (text: string | null, maxRows = 5) => ({ text, isManaged: false, isWorking: false, maxRows, columns: 120 })
+
+  test('the line says the plugin is on, then shows the saving once an output is trimmed', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: testOutput(400), stderr: '', interrupted: false } }) as never)
+    const ui = await $.ui.mount({ ...STATUS_LINE, props: props(null) } as never)
+    expect((await ui.find({ text: /nothing to trim yet/ }))?.text).toContain('lean-context ✓ on')
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    expect((await ui.find({ text: /tokens saved/ }))?.text).toMatch(/^lean-context ✓ ~[\d.]+k? tokens saved · 1 output trimmed$/)
+    await ui.unmount()
+  })
+
+  test("beside the person's own status command a row is added; a full line is left to that command", async ($, on) => {
+    world(on)
+    const ui = await $.ui.mount({ ...STATUS_LINE, props: props('main · 3 files changed') } as never)
+    expect(await ui.find({ text: /lean-context/ })).toBeDefined()
+    await ui.unmount()
+    const full = await $.ui.mount({ ...STATUS_LINE, props: props('one\ntwo', 2) } as never)
+    expect(await full.find({ text: /lean-context/ })).toBeUndefined()
+    await full.unmount()
+  })
+
+  test('a main turn that saved 5k tokens or more ends with one dim line; a subagent turn never', async ($, on) => {
+    const { logs } = world(on)
+    on('turn.complete', () => ({ text: 'done' }) as never)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: testOutput(3000), stderr: '', interrupted: false } }) as never)
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.turn.complete({ ...TURN_END, agentId: 'agent-1' } as never)
+    expect(logs.filter(line => line.includes('this turn'))).toEqual([])
+    await $.turn.complete(TURN_END as never)
+    expect(logs.filter(line => line.includes('this turn')).length).toBe(1)
+    await $.turn.complete(TURN_END as never)
+    expect(logs.filter(line => line.includes('this turn')).length).toBe(1)
+  })
+})

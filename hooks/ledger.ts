@@ -52,11 +52,42 @@ function savedPercent(ledger: Ledger): number {
   return Math.round((1 - ledger.charsAfter / ledger.charsBefore) * 100)
 }
 
-export function formatStatus(ledger: Ledger): string | undefined {
-  if (ledger.condensedCalls === 0) return undefined
+/** The status line: a lead (green while it reports a saving) and a dim detail. */
+export type StatusLine = { readonly lead: string; readonly detail: string; readonly isSaving: boolean }
+
+// A turn that saved at least this many tokens gets a one-line summary.
+const TURN_SUMMARY_MIN_TOKENS = 5000
+
+function counted(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`
+}
+
+/**
+ * The status line for a session tally. It shows tokens, estimated, and what
+ * was done, never a share: the plugin's share is of the outputs it trimmed,
+ * which would read as a session-wide figure it is not.
+ */
+export function statusLine(ledger: Ledger, isOn: boolean): StatusLine {
+  if (!isOn) return { lead: `${PLUGIN_NAME} off`, detail: `/${COMMAND} on turns it back on`, isSaving: false }
+  const done = [
+    ...(ledger.condensedCalls > 0 ? [counted(ledger.condensedCalls, 'output trimmed', 'outputs trimmed')] : []),
+    ...(ledger.routedAgents > 0 ? [counted(ledger.routedAgents, 'agent routed', 'agents routed')] : []),
+    ...(ledger.stuckNudges > 0 ? [counted(ledger.stuckNudges, 'loop nudge', 'loop nudges')] : []),
+  ]
+  const detail = done.length > 0 ? done.join(' · ') : 'nothing to trim yet'
   const tokens = savedTokens(ledger)
-  const verb = tokens >= 0 ? 'saved' : 'added'
-  return `${PLUGIN_NAME} ${signedPercent(ledger)} · ${formatCount(Math.abs(tokens))} tok ${verb}`
+  if (ledger.condensedCalls === 0 || tokens === 0) return { lead: `${PLUGIN_NAME} ✓ on`, detail, isSaving: false }
+  // Shown more than Claude Code's short preview would have: the failure's detail, kept on purpose.
+  if (tokens < 0) return { lead: `${PLUGIN_NAME} ✓ ~${formatCount(-tokens)} tokens of extra failure detail kept`, detail, isSaving: false }
+  return { lead: `${PLUGIN_NAME} ✓ ~${formatCount(tokens)} tokens saved`, detail, isSaving: true }
+}
+
+/** One line for a turn that saved enough to mention; undefined otherwise. */
+export function turnSummary(before: Ledger, after: Ledger): string | undefined {
+  const tokens = savedTokens(after) - savedTokens(before)
+  if (tokens < TURN_SUMMARY_MIN_TOKENS) return undefined
+  const trimmed = counted(after.condensedCalls - before.condensedCalls, 'output trimmed', 'outputs trimmed')
+  return `${PLUGIN_NAME} saved ~${formatCount(tokens)} tokens this turn (${trimmed})`
 }
 
 export function formatReport(session: Ledger, lifetime: Ledger, isEnabled: boolean, notes: readonly string[] = []): string {

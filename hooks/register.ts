@@ -5,6 +5,7 @@ import type { EngineInterface, Register, ToolCallResult } from 'claude-code'
 
 import { routeAgent } from './agent-router'
 import { shapeBashRun } from './bash-pipeline'
+import { registerStatusBar } from './status-bar'
 import { condensePolicy } from './command-policy'
 import {
   COMMAND,
@@ -48,6 +49,7 @@ import {
   restoreLedger,
   session,
   setEnabled,
+  takeTurnSummary,
   takeContextNote,
   track,
 } from './state'
@@ -188,6 +190,18 @@ export const register: Register = on => {
     forgetEnabled()
     return next(e)
   })
+
+  // One dim line after a main turn that saved enough to mention.
+  on('turn.complete', async ($, e, next) => {
+    const answered = await next(e)
+    if (e.agentId === undefined && (await isEnabled($))) {
+      const summary = takeTurnSummary()
+      if (summary !== undefined) $.ui.log(summary)
+    }
+    return answered
+  })
+
+  registerStatusBar(on)
 
   on('session.compact', async ($, e, next) => {
     // The earlier outputs are gone after this, so a repeat is no longer one.

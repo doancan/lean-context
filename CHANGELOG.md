@@ -19,7 +19,12 @@ out the ones it has nothing for:
 ### Added
 
 - Context guard: one note when the main conversation passes 70% of the way to Claude Code's auto-compaction threshold (keep reads narrow, delegate wide searches) and one past 85% (keep the plan and references written down before compaction). Both re-arm after a compaction.
+- A one-line summary after a turn that saved 5k tokens or more.
 - `/lean` shows Claude Code's own figures for the session: tokens and how far they are toward auto-compaction, cost estimate, prompt cache state and the last cache-miss causes.
+
+### Changed
+
+- The status line is drawn by the plugin: green while it reports a saving, dim otherwise, with no warning mark and the name shown once. It is there from the start of a session, shows tokens saved and what was done (outputs trimmed, agents routed, loop nudges), and no longer shows a percentage that could read as session-wide. A fuller output than Claude Code's preview is reported as extra failure detail, not as tokens added.
 
 ## [1.0.0] - 2026-12-18
 

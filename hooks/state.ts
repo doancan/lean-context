@@ -11,7 +11,7 @@ import {
   STORE_LIFETIME,
 } from './config'
 import { advanceContextGuard, compactionFill, compactionThreshold, NO_CONTEXT_WARNING } from './context-guard'
-import { EMPTY_LEDGER, formatStatus, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers } from './ledger'
+import { EMPTY_LEDGER, isEmptyLedger, type Ledger, ledgerFrom, mergeLedgers, turnSummary } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { EMPTY_REACH, type Reach } from './reach'
 import type { LastRun } from './repeat-guard'
@@ -19,6 +19,8 @@ import { EMPTY_TRACKER, recordAttempt, type StuckTracker } from './stuck'
 
 export const session = {
   ledger: EMPTY_LEDGER,
+  /** The tally when the last main turn ended, for the turn summary. */
+  turnStart: EMPTY_LEDGER,
   trackers: new Map<string, StuckTracker>(),
   /** The last non-read command each loop ran, for the repeat guard. */
   lastRuns: new Map<string, LastRun>(),
@@ -55,6 +57,8 @@ export function forgetEnabled(): void {
 export async function setEnabled($: EngineInterface, isOn: boolean): Promise<void> {
   await $.store.set(STORE_ENABLED, isOn)
   session.enabled = isOn
+  // The status line reads the switch too; it is not a `$.state` value, so redraw it here.
+  $.ui.invalidate('ui.render')
 }
 
 export function noteReach(change: (current: Reach) => Reach): void {
@@ -74,19 +78,31 @@ async function takeBackLedger($: EngineInterface): Promise<void> {
   try {
     const { value } = await $.state.get(LEDGER_REF)
     session.ledger = mergeLedgers(ledgerFrom(value), session.ledger)
-    $.ui.status(formatStatus(session.ledger))
+    session.turnStart = session.ledger
   } catch (error) {
     // Never rejects: this promise is shared by every later change.
     await Promise.resolve($.ui.log(`${PLUGIN_NAME}: the session tally was not restored: ${String(error)}`)).catch(() => undefined)
   }
 }
 
-/** Changes the session tally, shows it, and keeps it for a reload. */
+/** Changes the session tally and keeps it in `$.state`, where the status line reads it. */
 export async function note($: EngineInterface, change: (current: Ledger) => Ledger): Promise<void> {
   await restoreLedger($)
   session.ledger = change(session.ledger)
-  $.ui.status(formatStatus(session.ledger))
   await keepForReload($, session.ledger)
+}
+
+/** The tally as kept in `$.state`; read while drawing, it redraws the reader on each change. */
+export async function readKeptLedger($: EngineInterface): Promise<Ledger> {
+  const { value } = await $.state.get(LEDGER_REF)
+  return ledgerFrom(value)
+}
+
+/** The summary of the main turn that just ended, when it saved enough to mention. */
+export function takeTurnSummary(): string | undefined {
+  const summary = turnSummary(session.turnStart, session.ledger)
+  session.turnStart = session.ledger
+  return summary
 }
 
 async function keepForReload($: EngineInterface, ledger: Ledger): Promise<boolean> {
@@ -120,7 +136,7 @@ export async function flushLedger($: EngineInterface): Promise<void> {
     const { isSet } = await $.store.set(STORE_LIFETIME, mergeLedgers(ledgerFrom(value), pending), { ifVersion: version })
     if (isSet) {
       session.ledger = EMPTY_LEDGER
-      $.ui.status(undefined)
+      session.turnStart = EMPTY_LEDGER
       return
     }
   }
@@ -131,7 +147,7 @@ export async function flushLedger($: EngineInterface): Promise<void> {
 export async function resetLedger($: EngineInterface): Promise<void> {
   session.restoring = Promise.resolve()
   session.ledger = EMPTY_LEDGER
-  $.ui.status(undefined)
+  session.turnStart = EMPTY_LEDGER
   await keepForReload($, EMPTY_LEDGER)
 }
 
