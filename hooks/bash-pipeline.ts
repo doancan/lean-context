@@ -4,6 +4,7 @@
 
 import type { BuiltinToolResults, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
+import { gaveUpOn } from './background-wait'
 import { condensePolicy, type CondensePolicy } from './command-policy'
 import { condense, optionsFor } from './condense'
 import {
@@ -14,12 +15,12 @@ import {
   STDERR_DIVIDER,
   UNKNOWN_STATUS_NOTE,
 } from './config'
-import { BACKGROUND_MARKED_NOTE, readExitMarker, withoutExitMarker } from './exit-marker'
+import { BACKGROUND_MARKED_NOTE, isBackgroundMarked, readExitMarker, withoutExitMarker } from './exit-marker'
 import { addCondensation } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { checkRepeat } from './repeat-guard'
 import { keepFullLog, markerAtEnd, readOutput, type SavedOutput } from './saved-output'
-import { isEnabled, note, rememberRun, session, track } from './state'
+import { isEnabled, note, rememberMarkedTask, rememberRun, session, track } from './state'
 import { failureSignature, normalizeAction } from './stuck'
 
 type BashRun = Extract<ToolCallInput, { readonly tool: 'Bash' }>
@@ -95,9 +96,15 @@ async function onError(
   return { deny: withNudge(shown ?? errorText, nudge) }
 }
 
-/** A marked command moved to the background (asked for, or past its timeout) ends in our echo. */
-function onBackground(result: BashResult, ran: BashAnswer, isMarked: boolean): BashAnswer {
+/**
+ * A marked command moved to the background (past its timeout) ends in our echo;
+ * one sent there on purpose and marked ends in a status line too. Either task is
+ * remembered, so a poll of its output can wait for that line.
+ */
+function onBackground(result: BashResult, ran: BashAnswer, isMarked: boolean, isMarkedInBackground: boolean): BashAnswer {
   session.lastRuns.clear()
+  const { backgroundTaskId: taskId, backgroundOutputPath: outputPath } = result
+  if ((isMarked || isMarkedInBackground) && taskId !== undefined && outputPath !== undefined) rememberMarkedTask(taskId, outputPath)
   if (!isMarked) return ran
   const separator = result.stdout.length > 0 ? '\n' : ''
   return { result: { ...unsaved(result), stdout: `${result.stdout}${separator}[${BACKGROUND_MARKED_NOTE}]` } }
@@ -132,6 +139,10 @@ async function statusFromTail($: EngineInterface, result: BashResult): Promise<n
 export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnswer, signal?: AbortSignal): Promise<BashAnswer> {
   const tally = (before: number, after: number) =>
     signal?.aborted === true ? Promise.resolve() : note($, current => addCondensation(current, before, after))
+  // A wait that reached its cap says so; that task may never end (a server), so it is not held again.
+  // The read after it may fail (`grep -q` found nothing), so the note is looked for in a failure's text too.
+  const givenUp = gaveUpOn(ran.deny ?? (ran.isError === true ? (ran.text ?? '') : ran.result.stdout))
+  if (givenUp !== undefined) session.markedTasks.delete(givenUp)
   if (ran.deny !== undefined) return ran
   const command = withoutExitMarker(e.command)
   const isMarked = command !== e.command
@@ -143,7 +154,7 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
 
   if (ran.isError === true) return onError($, e, ran, loop, action, policy, signal)
   const result = ran.result
-  if (result.backgroundTaskId !== undefined) return onBackground(result, ran, isMarked)
+  if (result.backgroundTaskId !== undefined) return onBackground(result, ran, isMarked, isBackgroundMarked(e.command))
   if (result.isImage === true || result.interrupted) return ran
   if (!isMarked && policy === 'never') {
     await track($, loop, action, '', signal)

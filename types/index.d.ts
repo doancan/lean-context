@@ -8,6 +8,8 @@ export type Ledger = {
   readonly charsExtra: number
   readonly routedAgents: number
   readonly stuckNudges: number
+  // Polls of a background task the plugin turned into one wait for it.
+  readonly polledWaits: number
 }
 
 declare module 'claude-code' {

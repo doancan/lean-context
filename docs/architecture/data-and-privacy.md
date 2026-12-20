@@ -35,6 +35,7 @@ The scratchpad is Claude Code's own per-session folder; Claude Code decides how 
 - A short section in the system prompt with working guidance, and instructions for what a compaction summary must keep.
 - Shorter skill and agent listings, and rarely used tools' descriptions slimmed.
 - Runner commands with an exit-status line appended, and their condensed output with a footer naming the full log.
+- Commands run in the background, wrapped in a subshell that prints their exit-status line and keeps their status; a subagent's poll of such a task, rewritten into one wait of at most 165 s.
 - For a whole-file read of a long source or Markdown file, its first 250 lines and an outline with line numbers.
 - One-line notes: a re-run whose output did not change, a retry loop, the context filling up.
 - The report contract added to every subagent's prompt, and a model chosen for an untyped subagent where none was set.

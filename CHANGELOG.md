@@ -16,6 +16,19 @@ out the ones it has nothing for:
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
+### Added
+
+- In a subagent, a poll of a background task (`sleep 30` or longer, then a read of the task's output) waits until the task ends, at most 165 s, and then runs the read, so one call replaces several. A task still running at the cap is named in the output and not held again. `/lean` and the status line count these as polls made waits.
+- A command run in the background runs in a subshell and ends its output with `[lean-context exit N]`, which is what a poll waits for. The task still reports the command's own exit status.
+- When the main conversation gives opus to well-specified implementation work, the Agent result carries a one-line reminder that sonnet fits it for less (Sonnet 5.5 costs half of Opus 5.5). The model chosen is not changed.
+
+### Changed
+
+- In a subagent, a runner command with no timeout of its own gets 240 s before it moves to the background, not 120 s.
+- The subagent report contract asks for fewer calls: read-only commands batched, and one sleep of 60 to 110 s rather than many short polls. The system-prompt guidance says which model fits which subagent work.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
@@ -57,6 +70,7 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/doancan/lean-context/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/doancan/lean-context/releases/tag/v1.0.0

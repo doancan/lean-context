@@ -1,6 +1,7 @@
 // Routes a subagent to a model that fits its task when the caller left the
 // model open, and gives every subagent a reporting contract so its handoff
-// is short, verifiable and complete. An explicit model is never changed.
+// is short, verifiable and complete. An explicit model is never changed; an
+// explicit opus on well-specified implementation work only gets a reminder.
 
 import { PLUGIN_NAME } from './name'
 
@@ -46,7 +47,8 @@ Finish with one report, the only thing your caller reads:
 - Evidence: file:line references and the commands you ran with their result; no file dumps or long logs.
 - Open issues and anything you could not verify, stated plainly.
 Keep it under 300 words unless the task asks for more. Hold the project's quality bar: no shortcuts, no placeholder code.
-If the same action fails the same way twice, change approach instead of retrying.`
+If the same action fails the same way twice, change approach instead of retrying.
+Every tool call re-reads your whole context, so make fewer of them: put independent read-only commands in one Bash call or one message of parallel calls. To wait for a background command, sleep 60 to 110 s before reading its output, not many short polls; a sleep past the Bash timeout (120 s unless set) moves to the background itself.`
 
 export function routeAgent(request: AgentRequest): AgentRoute {
   const prompt = request.prompt.includes(REPORT_CONTRACT_MARK)
@@ -66,4 +68,17 @@ function chooseModel(request: AgentRequest): AgentModel | undefined {
   if (BUILD_WORK.test(intent)) return 'sonnet'
   if (LOOKUP_WORK.test(intent)) return 'haiku'
   return undefined
+}
+
+// Sonnet 5.5's price per token, input, output and cache alike, is half of Opus 5.5's.
+const MODEL_REMINDER =
+  `${PLUGIN_NAME}: this subagent runs on opus for well-specified implementation work. ` +
+  'Sonnet costs less per token (Sonnet 5.5 half of Opus 5.5) and fits such work; keep opus for design, review, security and hard debugging. ' +
+  'The choice stands as made.'
+
+/** A reminder for an explicit opus on implementation work an untyped agent does; undefined otherwise. */
+export function modelReminder(request: AgentRequest): string | undefined {
+  if (request.model === undefined || !/opus/i.test(request.model)) return undefined
+  if (!UNTYPED_AGENTS.has(request.subagentType ?? '')) return undefined
+  return chooseModel(request) === 'sonnet' ? MODEL_REMINDER : undefined
 }

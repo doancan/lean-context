@@ -7,3 +7,4 @@ Each record states a decision, the forces behind it and what it costs. A record 
 | [0001](0001-measure-context-against-auto-compaction.md) | Measure the context against the auto-compaction threshold, at each call | Accepted |
 | [0002](0002-count-savings-and-extra-output-apart.md) | Count savings and extra output apart, and show no share | Accepted |
 | [0003](0003-draw-the-status-line-in-the-plugin.md) | Draw the status line in the plugin | Accepted |
+| [0004](0004-aim-at-subagent-calls.md) | Aim at subagent calls: waits for polls, longer runner timeouts in subagents, a model reminder | Accepted |

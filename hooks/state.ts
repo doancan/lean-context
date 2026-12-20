@@ -6,6 +6,7 @@ import type { EngineInterface } from 'claude-code'
 
 import {
   LIFETIME_WRITE_TRIES,
+  MAX_MARKED_TASKS,
   MAX_TRACKED_LOOPS,
   STORE_ENABLED,
   STORE_LIFETIME,
@@ -36,6 +37,8 @@ export const session = {
   pendingContextNote: undefined as string | undefined,
   /** The compaction threshold as last read, keyed by the window it was read for. */
   compaction: undefined as { readonly window: number; readonly threshold: number | undefined } | undefined,
+  /** Background tasks whose output will end with a status line, by id, with that output's path. */
+  markedTasks: new Map<string, string>(),
   /** Whether a failure to read the context fill was logged, so it is logged once. */
   isFillFailureLogged: false,
 }
@@ -237,4 +240,13 @@ export async function followContextFill($: EngineInterface): Promise<void> {
     session.isFillFailureLogged = true
     $.ui.log(`${PLUGIN_NAME}: the context fill or compaction threshold was not available, so the context is not watched for now: ${String(error)}`)
   }
+}
+
+/** Remembers a background task whose output, at `outputPath`, will end with a status line. */
+export function rememberMarkedTask(taskId: string, outputPath: string): void {
+  session.markedTasks.delete(taskId)
+  session.markedTasks.set(taskId, outputPath)
+  if (session.markedTasks.size <= MAX_MARKED_TASKS) return
+  const oldest = session.markedTasks.keys().next().value
+  if (oldest !== undefined) session.markedTasks.delete(oldest)
 }

@@ -43,3 +43,20 @@ Every run in both arms fixed the bug, passed the check and left the tests unchan
 ## Limits
 
 Three projects and three runs per arm is a small sample, and each task is a short bug fix. The saving grows with the share of the session that is command output, so long test-and-fix loops save more and sessions spent reading and writing code save less.
+
+## 1.2.0 against 1.1.0
+
+Run on 2026-12-20 with Claude Code 2.1.353, main model sonnet, the installed plugin disabled, arms shuffled per rep, three reps per task and arm (30 runs, the `.tmp/eval` harness). Four tasks are the real-project tasks above; `sd-slow` is synthetic: a small Python package whose suite takes 150 s, fixed by one background subagent. Every run in both arms passed its check.
+
+| Task | 1.1.0 mean $ | 1.2.0 mean $ | Mean change | 1.1.0 median $ | 1.2.0 median $ | p |
+| --- | --- | --- | --- | --- | --- | --- |
+| pu-agents (multi-agent fix) | 0.312 | 0.179 | −42.4% | 0.290 | 0.181 | 0.10 |
+| mp-fix | 0.113 | 0.067 | −40.2% | 0.071 | 0.069 | 0.60 |
+| cy-fix | 0.099 | 0.072 | −27.5% | 0.073 | 0.071 | 0.40 |
+| cy-explore (three subagents) | 0.352 | 0.325 | −7.8% | 0.321 | 0.335 | 0.80 |
+| sd-slow (synthetic) | 0.189 | 0.202 | +6.5% | 0.204 | 0.235 | 0.70 |
+| **Pooled cost ratio** | | | **0.755** (95% CI 0.620–0.940) | | | |
+
+In pu-agents the subagents made 27% fewer model calls (10.0 to 7.3 per run) and cost 52% less ($0.207 to $0.100), which fits the new contract's "fewer calls" rule. The mp-fix and cy-fix means fell mostly because one 1.1.0 run was expensive; their medians barely moved.
+
+Limits: three reps per task, so no single task's change is significant; only the pooled ratio's interval excludes no change. The poll wait did not fire: in `sd-slow` both arms' subagents waited by other means (one set its own long timeout, one polled a log it wrote itself, which the plugin leaves alone). Its saving shows only in long sessions with background builds, and is to be measured there with the transcripts of real sessions.
