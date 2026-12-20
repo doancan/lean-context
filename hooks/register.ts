@@ -1,9 +1,10 @@
 // Wiring only: which event each part of the plugin hooks, and in what order.
 // The behaviour lives in the modules it imports.
 
-import type { EngineInterface, Register, ToolCallResult } from 'claude-code'
+import type { EngineInterface, Register, ToolCallInput, ToolCallResult } from 'claude-code'
 
-import { routeAgent } from './agent-router'
+import { modelReminder, routeAgent } from './agent-router'
+import { BACKGROUND_WAIT_TIMEOUT_MS, parsePoll, waitingPoll } from './background-wait'
 import { shapeBashRun } from './bash-pipeline'
 import { registerStatusBar } from './status-bar'
 import { condensePolicy } from './command-policy'
@@ -13,6 +14,7 @@ import {
   MAIN_LOOP,
   READ_ONLY_TOOLS,
   STORE_LIFETIME,
+  SUBAGENT_RUNNER_TIMEOUT_MS,
   UNKNOWN_STATUS_NOTE,
 } from './config'
 import {
@@ -21,7 +23,7 @@ import {
   compactSuperpowers,
   RARELY_USED_TOOLS,
 } from './context-diet'
-import { canMarkExit, withExitMarker, withoutExitMarker } from './exit-marker'
+import { canMarkExit, endsCleanly, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from './exit-marker'
 import { COMPACT_INSTRUCTIONS, GUIDANCE_SECTION, GUIDANCE_SECTION_ID } from './guidance'
 import { EMPTY_LEDGER, formatReport, mergeLedgers } from './ledger'
 import { PLUGIN_NAME } from './name'
@@ -121,6 +123,29 @@ async function startSession($: EngineInterface): Promise<void> {
   forgetCompaction()
   await restoreLedger($)
   await pruneLogs($).catch(error => $.ui.log(`${PLUGIN_NAME}: old full logs were not cleaned up: ${String(error)}`))
+}
+
+type BashCall = Extract<ToolCallInput, { readonly tool: 'Bash' }>
+
+/**
+ * The Bash call as the plugin runs it: a poll of a marked task made one wait
+ * for it; a background command marked so a poll can tell it ended; a runner
+ * marked for its exit status, and in a subagent given time to finish in the
+ * foreground.
+ */
+function plannedBash(e: BashCall): { readonly call: BashCall; readonly isPollWait: boolean } {
+  const poll = parsePoll(e.command)
+  if (poll !== undefined && session.markedTasks.has(poll.taskId)) {
+    const timeout = Math.max(e.timeout ?? 0, BACKGROUND_WAIT_TIMEOUT_MS)
+    return { call: { ...e, command: waitingPoll(poll), timeout }, isPollWait: true }
+  }
+  if (e.run_in_background === true) {
+    return { call: endsCleanly(e.command) ? { ...e, command: withBackgroundExitMarker(e.command) } : e, isPollWait: false }
+  }
+  if (condensePolicy(e.command) !== 'runner' || !canMarkExit(e.command, false)) return { call: e, isPollWait: false }
+  const isSubagentDefault = e.agentId !== undefined && e.timeout === undefined
+  const marked = { ...e, command: withExitMarker(e.command) }
+  return { call: isSubagentDefault ? { ...marked, timeout: SUBAGENT_RUNNER_TIMEOUT_MS } : marked, isPollWait: false }
 }
 
 export const register: Register = on => {
@@ -225,22 +250,22 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     if (!(await isEnabled($))) return next(e)
-    const route = routeAgent({
-      prompt: e.prompt,
-      description: e.description,
-      subagentType: e.subagent_type,
-      model: e.model,
-    })
-    if (route.model === undefined) return next({ ...e, prompt: route.prompt })
-    await note($, current => ({ ...current, routedAgents: current.routedAgents + 1 }))
-    return next({ ...e, prompt: route.prompt, model: route.model })
+    const request = { prompt: e.prompt, description: e.description, subagentType: e.subagent_type, model: e.model }
+    const route = routeAgent(request)
+    if (route.model !== undefined) await note($, current => ({ ...current, routedAgents: current.routedAgents + 1 }))
+    const ran = await next({ ...e, prompt: route.prompt, ...(route.model === undefined ? {} : { model: route.model }) })
+    // Only the main loop chooses models for the session's work; a nested spawn's caller is a subagent.
+    const reminder = e.agentId === undefined ? modelReminder(request) : undefined
+    if (reminder === undefined || ran.deny !== undefined) return ran
+    return { ...ran, context: [...(ran.context ?? []), reminder] }
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const isMarkable =
-      condensePolicy(e.command) === 'runner' && canMarkExit(e.command, e.run_in_background === true)
-    if (!isMarkable || !(await isEnabled($))) return withContextNote($, await next(e), { agentId: e.agentId, origin: next.origin.plugin })
-    return withContextNote($, await next({ ...e, command: withExitMarker(e.command) }), { agentId: e.agentId, origin: next.origin.plugin })
+    const site = { agentId: e.agentId, origin: next.origin.plugin }
+    if (!(await isEnabled($))) return withContextNote($, await next(e), site)
+    const planned = plannedBash(e)
+    if (planned.isPollWait) await note($, current => ({ ...current, polledWaits: current.polledWaits + 1 }))
+    return withContextNote($, await next(planned.call), site)
   })
 
   on('tool.run', { tool: 'Edit' }, async ($, e, next) => {

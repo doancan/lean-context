@@ -16,7 +16,7 @@ register.ts            wiring: which event runs which code, and the glue around 
   │     └─ state.ts    session state, the on/off switch, tallies and their persistence
   │
   └─ pure core         no $, no I/O, no clock: text in, text or a decision out
-        condense, command-policy, exit-marker, repeat-guard, read-outline,
+        condense, command-policy, exit-marker, background-wait, repeat-guard, read-outline,
         stuck, agent-router, context-guard, context-diet, guidance,
         ledger, usage-report, reach
 ```
@@ -35,7 +35,8 @@ register.ts            wiring: which event runs which code, and the glue around 
 | `repeat-guard.ts` | The unchanged re-run check |
 | `read-outline.ts` | The outline of a long file |
 | `stuck.ts` | The loop tracker |
-| `agent-router.ts` | Model routing and the report contract |
+| `agent-router.ts` | Model routing, the report contract and the reminder for an explicit opus on implementation work |
+| `background-wait.ts` | Recognises a poll of a background task and turns it into one wait for the task's status line |
 | `context-guard.ts` | The context fill notes |
 | `context-diet.ts` | The listing and tool-schema diet |
 | `guidance.ts` | The system-prompt section and the compaction instructions |

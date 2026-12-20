@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { routeAgent } from '../hooks/agent-router'
+import { modelReminder, routeAgent } from '../hooks/agent-router'
+import { BACKGROUND_WAIT_SECONDS, parsePoll, waitingPoll } from '../hooks/background-wait'
 import { condensePolicy } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
 import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
-import { canMarkExit, readExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
+import { canMarkExit, isBackgroundMarked, readExitMarker, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
 import { EMPTY_LEDGER, statusLine, turnSummary } from '../hooks/ledger'
 import { checkRepeat } from '../hooks/repeat-guard'
@@ -91,6 +92,55 @@ describe('agent router', () => {
     expect(routeAgent({ prompt: 'p', description: 'List the files', subagentType: 'my-auditor' }).model).toBeUndefined()
     expect(routeAgent({ prompt: 'p', description: 'List the files', subagentType: 'Explore' }).model).toBeUndefined()
     expect(routeAgent({ prompt: 'p', description: 'Find config loaders' }).model).toBe('haiku')
+  })
+})
+
+describe('model reminder', () => {
+  test('an explicit opus on well-specified implementation work gets a reminder', () => {
+    expect(modelReminder({ prompt: 'p', description: 'Fix network and SSH findings', model: 'opus' })).toContain('Sonnet')
+    expect(modelReminder({ prompt: 'p', description: 'Implement the picker', model: 'claude-opus-5-5' })).toBeDefined()
+  })
+
+  test('judgment work, other models, typed agents and open intents get none', () => {
+    expect(modelReminder({ prompt: 'p', description: 'Review PRs 455 457', model: 'opus' })).toBeUndefined()
+    expect(modelReminder({ prompt: 'p', description: 'Fix the flaky upload test', model: 'opus' })).toBeUndefined()
+    expect(modelReminder({ prompt: 'p', description: 'Fix network findings', model: 'sonnet' })).toBeUndefined()
+    expect(modelReminder({ prompt: 'p', description: 'Fix network findings' })).toBeUndefined()
+    expect(modelReminder({ prompt: 'p', description: 'Fix it', model: 'opus', subagentType: 'rust-specialist' })).toBeUndefined()
+    expect(modelReminder({ prompt: 'p', description: 'Homebrew tab redesign', model: 'opus' })).toBeUndefined()
+  })
+})
+
+describe('background wait', () => {
+  test('a background command keeps its status and gains a status line', () => {
+    const wrapped = withBackgroundExitMarker('npm test')
+    expect(isBackgroundMarked(wrapped)).toBe(true)
+    expect(isBackgroundMarked('npm test')).toBe(false)
+    expect(wrapped).toContain('npm test\n}')
+    expect(wrapped.endsWith('(exit $lean_context_status)')).toBe(true)
+  })
+
+  test('a short sleep before reading a task output is a poll', () => {
+    const path = '/private/tmp/claude-501/proj/s1/tasks/b0nruhr7r.output'
+    expect(parsePoll(`sleep 170; cat ${path}`)).toEqual({ taskId: 'b0nruhr7r', outputPath: path, check: `cat ${path}` })
+    expect(parsePoll(`sleep 30 && tail -5 "${path}" | grep -E "error"`)?.taskId).toBe('b0nruhr7r')
+  })
+
+  test('a long or short sleep, a bare sleep or a read of another file is not a poll', () => {
+    expect(parsePoll(`sleep ${BACKGROUND_WAIT_SECONDS}; cat /t/tasks/b1.output`)).toBeUndefined()
+    expect(parsePoll('sleep 60')).toBeUndefined()
+    expect(parsePoll('sleep 5; tail -3 /t/tasks/b1.output')).toBeUndefined()
+    expect(parsePoll('sleep 60; tail -5 /scratch/build.log')).toBeUndefined()
+    expect(parsePoll('npm test; cat /t/tasks/b1.output')).toBeUndefined()
+  })
+
+  test('the wait ends at the status line or the cap, then runs the check', () => {
+    const poll = parsePoll('sleep 60; tail -3 /t/tasks/b1.output')
+    if (poll === undefined) throw new Error('not a poll')
+    const command = waitingPoll(poll)
+    expect(command).toContain(`+ ${BACKGROUND_WAIT_SECONDS}`)
+    expect(command).toContain("'/t/tasks/b1.output'")
+    expect(command.endsWith('tail -3 /t/tasks/b1.output')).toBe(true)
   })
 })
 

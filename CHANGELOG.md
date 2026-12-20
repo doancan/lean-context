@@ -16,6 +16,17 @@ out the ones it has nothing for:
 
 ## [Unreleased]
 
+### Added
+
+- A poll of a background task (`sleep 30` to `sleep 239`, then a read of the task's output) waits until the task ends, at most 240 s, and then runs the read, so one call replaces several. `/lean` and the status line count these as polls made waits.
+- A command run in the background ends its output with `[lean-context exit N]`, which is what a poll waits for. The task still reports the command's own exit status.
+- When the main conversation gives opus to well-specified implementation work, the Agent result carries a one-line reminder that sonnet fits it at half the price. The model chosen is not changed.
+
+### Changed
+
+- In a subagent, a runner command with no timeout of its own gets 240 s before it moves to the background, not 120 s.
+- The subagent report contract asks for fewer calls: read-only commands batched, and one sleep of up to 230 s rather than many short polls. The system-prompt guidance says which model fits which subagent work.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added

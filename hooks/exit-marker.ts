@@ -19,11 +19,35 @@ export const BACKGROUND_MARKED_NOTE =
 
 /** Whether a command may carry the marker: not one sent to the background. */
 export function canMarkExit(command: string, isBackground: boolean): boolean {
-  if (isBackground) return false
+  return !isBackground && endsCleanly(command)
+}
+
+/** Whether a line may follow the command: one ending in these would join it, or detach from it. */
+export function endsCleanly(command: string): boolean {
   const trimmed = command.trimEnd()
   // A trailing `&` backgrounds it; a trailing `\`, `|`, `&&` or `||` would join our line to the command.
   return !/(?:^|[^&])&$/.test(trimmed) && !/(?:\\|\||&&)$/.test(trimmed)
 }
+
+// A command sent to the background on purpose reports its exit status as its
+// task's, so the marker cannot replace it there: the command runs in a group,
+// its status is printed as the marker line and then returned unchanged. The line
+// at the end of the task's output is what a later poll waits for.
+const BACKGROUND_STATUS = 'lean_context_status'
+const BACKGROUND_PREFIX = '{ '
+const BACKGROUND_SUFFIX =
+  `\n}; ${BACKGROUND_STATUS}=$?; echo "[${MARKER_LABEL} $${BACKGROUND_STATUS}]"; (exit $${BACKGROUND_STATUS})`
+
+export function withBackgroundExitMarker(command: string): string {
+  return BACKGROUND_PREFIX + command.trimEnd() + BACKGROUND_SUFFIX
+}
+
+export function isBackgroundMarked(command: string): boolean {
+  return command.startsWith(BACKGROUND_PREFIX) && command.endsWith(BACKGROUND_SUFFIX)
+}
+
+/** Matches a marker line in the last bytes of a task's output, as `grep` reads it. */
+export const MARKER_GREP_PATTERN = `\\[${MARKER_LABEL} [0-9]*\\]`
 
 export function withExitMarker(command: string): string {
   return command.trimEnd() + EXIT_MARKER_SUFFIX

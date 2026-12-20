@@ -16,6 +16,7 @@ export const EMPTY_LEDGER: Ledger = {
   charsExtra: 0,
   routedAgents: 0,
   stuckNudges: 0,
+  polledWaits: 0,
 }
 
 const LEDGER_FIELDS = Object.keys(EMPTY_LEDGER) as ReadonlyArray<keyof Ledger>
@@ -85,6 +86,7 @@ export function statusLine(ledger: Ledger, isOn: boolean): StatusLine {
     ...(ledger.condensedCalls > 0 ? [counted(ledger.condensedCalls, 'output trimmed', 'outputs trimmed')] : []),
     ...(ledger.routedAgents > 0 ? [counted(ledger.routedAgents, 'agent routed', 'agents routed')] : []),
     ...(ledger.stuckNudges > 0 ? [counted(ledger.stuckNudges, 'loop nudge', 'loop nudges')] : []),
+    ...(ledger.polledWaits > 0 ? [counted(ledger.polledWaits, 'poll made a wait', 'polls made waits')] : []),
     ...(extraTokens(ledger) > 0 ? [`~${formatCount(extraTokens(ledger))} tokens ${PAST_PREVIEW}`] : []),
   ]
   const detail = done.length > 0 ? done.join(' · ') : 'nothing to trim yet'
@@ -105,7 +107,7 @@ export function formatReport(session: Ledger, lifetime: Ledger, isEnabled: boole
   const line = (label: string, ledger: Ledger) =>
     `${label}: ${ledger.condensedCalls} outputs condensed, ` +
     `${formatSaving(ledger)}, ` +
-    `${ledger.routedAgents} agents routed, ${ledger.stuckNudges} loop nudges`
+    `${ledger.routedAgents} agents routed, ${ledger.stuckNudges} loop nudges, ${ledger.polledWaits} polls made waits`
   return [
     `${isEnabled ? 'On' : 'Off'} (${COMMAND_ARGS.map(arg => `/${COMMAND} ${arg}`).join(' · ')})`,
     line('This session', session),
