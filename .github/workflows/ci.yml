@@ -23,7 +23,7 @@ env:
   # types ship inside the CLI. MINIMUM is the oldest release README.md promises
   # (change both together); CURRENT is the release the plugin is developed on.
   CLAUDE_CODE_MINIMUM: 2.1.333
-  CLAUDE_CODE_CURRENT: 2.1.351
+  CLAUDE_CODE_CURRENT: 2.1.353
   DISABLE_AUTOUPDATER: "1"
   DISABLE_TELEMETRY: "1"
 
