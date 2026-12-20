@@ -4,6 +4,7 @@
 
 import type { BuiltinToolResults, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
+import { gaveUpOn } from './background-wait'
 import { condensePolicy, type CondensePolicy } from './command-policy'
 import { condense, optionsFor } from './condense'
 import {
@@ -102,7 +103,8 @@ async function onError(
  */
 function onBackground(result: BashResult, ran: BashAnswer, isMarked: boolean, isMarkedInBackground: boolean): BashAnswer {
   session.lastRuns.clear()
-  if ((isMarked || isMarkedInBackground) && result.backgroundTaskId !== undefined) rememberMarkedTask(result.backgroundTaskId)
+  const { backgroundTaskId: taskId, backgroundOutputPath: outputPath } = result
+  if ((isMarked || isMarkedInBackground) && taskId !== undefined && outputPath !== undefined) rememberMarkedTask(taskId, outputPath)
   if (!isMarked) return ran
   const separator = result.stdout.length > 0 ? '\n' : ''
   return { result: { ...unsaved(result), stdout: `${result.stdout}${separator}[${BACKGROUND_MARKED_NOTE}]` } }
@@ -138,6 +140,9 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
   const tally = (before: number, after: number) =>
     signal?.aborted === true ? Promise.resolve() : note($, current => addCondensation(current, before, after))
   if (ran.deny !== undefined) return ran
+  // A wait that reached its cap says so; that task may never end (a server), so it is not held again.
+  const givenUp = ran.isError === true ? undefined : gaveUpOn(ran.result.stdout)
+  if (givenUp !== undefined) session.markedTasks.delete(givenUp)
   const command = withoutExitMarker(e.command)
   const isMarked = command !== e.command
   // A call marked before the switch went off is still unmarked here, so its status stays right.

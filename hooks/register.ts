@@ -128,16 +128,19 @@ async function startSession($: EngineInterface): Promise<void> {
 type BashCall = Extract<ToolCallInput, { readonly tool: 'Bash' }>
 
 /**
- * The Bash call as the plugin runs it: a poll of a marked task made one wait
- * for it; a background command marked so a poll can tell it ended; a runner
+ * The Bash call as the plugin runs it: a subagent's poll of a marked task made
+ * one wait for it; a background command marked so a poll can tell it ended; a runner
  * marked for its exit status, and in a subagent given time to finish in the
  * foreground.
  */
 function plannedBash(e: BashCall): { readonly call: BashCall; readonly isPollWait: boolean } {
-  const poll = parsePoll(e.command)
-  if (poll !== undefined && session.markedTasks.has(poll.taskId)) {
+  // Only a subagent polls: the main loop is told when a task ends, and the person may be waiting on it.
+  const poll = e.agentId === undefined || e.run_in_background === true ? undefined : parsePoll(e.command)
+  const outputPath = poll === undefined ? undefined : session.markedTasks.get(poll.taskId)
+  // The check must read the output the engine named, not a path that merely shares the task id.
+  if (poll !== undefined && outputPath !== undefined && poll.check.includes(outputPath)) {
     const timeout = Math.max(e.timeout ?? 0, BACKGROUND_WAIT_TIMEOUT_MS)
-    return { call: { ...e, command: waitingPoll(poll), timeout }, isPollWait: true }
+    return { call: { ...e, command: waitingPoll(poll, outputPath), timeout }, isPollWait: true }
   }
   if (e.run_in_background === true) {
     return { call: endsCleanly(e.command) ? { ...e, command: withBackgroundExitMarker(e.command) } : e, isPollWait: false }
@@ -264,8 +267,14 @@ export const register: Register = on => {
     const site = { agentId: e.agentId, origin: next.origin.plugin }
     if (!(await isEnabled($))) return withContextNote($, await next(e), site)
     const planned = plannedBash(e)
-    if (planned.isPollWait) await note($, current => ({ ...current, polledWaits: current.polledWaits + 1 }))
-    return withContextNote($, await next(planned.call), site)
+    const ran = await next(planned.call)
+    // Counted once the wait ran; a tally that cannot be written never fails the call.
+    if (planned.isPollWait && ran.deny === undefined && ran.isError !== true) {
+      await note($, current => ({ ...current, polledWaits: current.polledWaits + 1 })).catch((error: unknown) =>
+        $.ui.log(`${PLUGIN_NAME}: a poll made a wait was not counted: ${String(error)}`),
+      )
+    }
+    return withContextNote($, ran, site)
   })
 
   on('tool.run', { tool: 'Edit' }, async ($, e, next) => {

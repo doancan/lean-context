@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import { REPORT_CONTRACT_MARK } from '../hooks/agent-router'
+import { stillRunningNote } from '../hooks/background-wait'
 import { EXIT_MARKER_SUFFIX, withBackgroundExitMarker } from '../hooks/exit-marker'
 import { PLUGIN_NAME } from '../hooks/name'
 import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, stdoutOf, testOutput } from './helpers'
@@ -304,7 +305,16 @@ describe('Agent routing', () => {
   })
 })
 
+/** The session's count of polls made waits, as `/lean` reports it. */
+async function polledWaits($: Engine): Promise<number> {
+  const report = String(((await $.command.run({ command: 'lean', args: '' } as never)) as { text?: string }).text)
+  const match = /This session: .*?(\d+) polls made waits/.exec(report)
+  if (match === null) throw new Error(`no poll count in: ${report}`)
+  return Number(match[1])
+}
+
 describe('background waits', () => {
+  const OUT = '/t/tasks'
   /** Records every Bash call as the engine runs it, answering with what `answer` gives for it. */
   function recordBash(on: On, answer: (command: string) => Record<string, unknown>) {
     const seen: Array<Record<string, unknown>> = []
@@ -314,34 +324,64 @@ describe('background waits', () => {
     })
     return seen
   }
+  const background = (id: string) => ({ backgroundTaskId: id, backgroundOutputPath: `${OUT}/${id}.output` })
 
-  test('a background command gets a status line, and a short poll of its output waits for it', async ($, on) => {
+  test('a background command gets a status line, and a subagent poll of its output waits for it', async ($, on) => {
     world(on)
-    const seen = recordBash(on, command => (command.includes('npm run build') ? { backgroundTaskId: 'b9' } : {}))
-    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true } as never)
-    const ran = await $.tool.call({ tool: 'Bash', command: 'sleep 60; cat /t/tasks/b9.output' })
-    expect(String(seen[0]?.command)).toContain('[lean-context exit $lean_context_status]')
-    expect(String(seen[1]?.command)).toContain("tail -c 512 '/t/tasks/b9.output'")
-    expect(String(seen[1]?.command).endsWith('cat /t/tasks/b9.output')).toBe(true)
-    expect(Number(seen[1]?.timeout)).toBeGreaterThanOrEqual(270_000)
+    const seen = recordBash(on, command => (command.includes('npm run build') ? background('b9') : {}))
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true, agentId: 'a1' } as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: `sleep 60; cat ${OUT}/b9.output`, agentId: 'a1' } as never)
+    expect(seen[0]?.command).toBe(withBackgroundExitMarker('npm run build'))
+    expect(String(seen[1]?.command)).toContain(`tail -c 512 '${OUT}/b9.output'`)
+    expect(String(seen[1]?.command).endsWith(`cat ${OUT}/b9.output`)).toBe(true)
+    expect(Number(seen[1]?.timeout)).toBeGreaterThanOrEqual(175_000)
     expect(ran.deny).toBeUndefined()
+    expect(await polledWaits($)).toBe(1)
   })
 
   test('a runner moved to the background by its timeout is waited for too', async ($, on) => {
     world(on)
-    const seen = recordBash(on, command => (command.includes('cargo test') ? { backgroundTaskId: 'b7', timedOutAfterMs: 120000 } : {}))
-    await $.tool.call({ tool: 'Bash', command: 'cargo test' })
-    await $.tool.call({ tool: 'Bash', command: 'sleep 90 && tail -20 /t/tasks/b7.output' })
-    expect(String(seen[1]?.command)).toContain('/t/tasks/b7.output')
+    const seen = recordBash(on, command => (command.includes('cargo test') ? { ...background('b7'), timedOutAfterMs: 120000 } : {}))
+    await $.tool.call({ tool: 'Bash', command: 'cargo test', agentId: 'a1' } as never)
+    await $.tool.call({ tool: 'Bash', command: `sleep 90 && tail -20 ${OUT}/b7.output`, agentId: 'a1' } as never)
     expect(String(seen[1]?.command)).toContain('while')
   })
 
-  test('a poll of a task the plugin did not mark is left as written', async ($, on) => {
+  test('the main loop, an unknown task and a path the engine did not name are left as written', async ($, on) => {
     world(on)
-    const seen = recordBash(on, () => ({}))
-    await $.tool.call({ tool: 'Bash', command: 'sleep 60; cat /t/tasks/other.output' })
-    expect(seen[0]?.command).toBe('sleep 60; cat /t/tasks/other.output')
-    expect(seen[0]?.timeout).toBeUndefined()
+    const seen = recordBash(on, command => (command.includes('build') ? background('b5') : {}))
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true } as never)
+    const polls = [
+      { tool: 'Bash', command: `sleep 60; cat ${OUT}/b5.output` },
+      { tool: 'Bash', command: `sleep 60; cat ${OUT}/other.output`, agentId: 'a1' },
+      { tool: 'Bash', command: 'sleep 60; cat "$D/tasks/b5.output"', agentId: 'a1' },
+    ]
+    for (const poll of polls) await $.tool.call(poll as never)
+    expect(seen.slice(1).map(call => call.command)).toEqual(polls.map(poll => poll.command))
+    expect(await polledWaits($)).toBe(0)
+  })
+
+  test('a wait that reached its cap lets the next poll of that task through as written', async ($, on) => {
+    world(on)
+    const seen = recordBash(on, command =>
+      command.includes('npm run dev') ? background('b4') : { stdout: `${stillRunningNote('b4')}\nlistening` },
+    )
+    await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true, agentId: 'a1' } as never)
+    await $.tool.call({ tool: 'Bash', command: `sleep 60; tail ${OUT}/b4.output`, agentId: 'a1' } as never)
+    await $.tool.call({ tool: 'Bash', command: `sleep 60; tail ${OUT}/b4.output`, agentId: 'a1' } as never)
+    expect(String(seen[1]?.command)).toContain('while')
+    expect(seen[2]?.command).toBe(`sleep 60; tail ${OUT}/b4.output`)
+  })
+
+  test('a poll the person refuses is not counted', async ($, on) => {
+    world(on)
+    on('tool.run', { tool: 'Bash' }, (_, e) =>
+      (e.command.includes('build') ? { result: { stdout: '', stderr: '', interrupted: false, ...background('b2') } } : { deny: 'no' }) as never,
+    )
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true, agentId: 'a1' } as never)
+    const ran = await $.tool.call({ tool: 'Bash', command: `sleep 60; cat ${OUT}/b2.output`, agentId: 'a1' } as never)
+    expect(ran.deny !== undefined || ran.isError === true).toBe(true)
+    expect(await polledWaits($)).toBe(0)
   })
 
   test('a subagent runner with no timeout of its own gets the longer one; the main loop keeps the default', async ($, on) => {
@@ -357,8 +397,8 @@ describe('background waits', () => {
 
   test('switched off, nothing is rewritten', async ($, on) => {
     world(on, { store: { enabled: false } })
-    const seen = recordBash(on, () => ({ backgroundTaskId: 'b3' }))
-    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true } as never)
+    const seen = recordBash(on, () => background('b3'))
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true, agentId: 'a1' } as never)
     expect(seen[0]?.command).toBe('npm run build')
   })
 })

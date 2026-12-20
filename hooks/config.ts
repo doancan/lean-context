@@ -38,8 +38,9 @@ export const MAX_TRACKED_LOOPS = 64
 export const MAX_KEPT_LOGS = 200
 // A subagent's runner (tests, builds) with no timeout of its own gets this one
 // instead of Claude Code's two minutes: past that it would move to the
-// background, and the subagent, which hears of no task ending, polls it. Kept
-// under the prompt cache's five-minute lifetime, like a poll's wait.
+// background, and the subagent, which hears of no task ending, polls it. The
+// engine cuts a background subagent's commands to 180 s; a foreground subagent
+// gets the whole 240 s. Both stay inside the prompt cache's five-minute lifetime.
 export const SUBAGENT_RUNNER_TIMEOUT_MS = 240_000
 // Background tasks remembered as marked; the oldest is forgotten past this.
 export const MAX_MARKED_TASKS = 256

@@ -37,8 +37,8 @@ export const session = {
   pendingContextNote: undefined as string | undefined,
   /** The compaction threshold as last read, keyed by the window it was read for. */
   compaction: undefined as { readonly window: number; readonly threshold: number | undefined } | undefined,
-  /** Background tasks whose output ends with a status line, so a poll of one may wait for it. */
-  markedTasks: new Set<string>(),
+  /** Background tasks whose output will end with a status line, by id, with that output's path. */
+  markedTasks: new Map<string, string>(),
   /** Whether a failure to read the context fill was logged, so it is logged once. */
   isFillFailureLogged: false,
 }
@@ -242,11 +242,11 @@ export async function followContextFill($: EngineInterface): Promise<void> {
   }
 }
 
-/** Remembers a background task whose output will end with a status line. */
-export function rememberMarkedTask(taskId: string): void {
+/** Remembers a background task whose output, at `outputPath`, will end with a status line. */
+export function rememberMarkedTask(taskId: string, outputPath: string): void {
   session.markedTasks.delete(taskId)
-  session.markedTasks.add(taskId)
+  session.markedTasks.set(taskId, outputPath)
   if (session.markedTasks.size <= MAX_MARKED_TASKS) return
-  const oldest = session.markedTasks.values().next().value
+  const oldest = session.markedTasks.keys().next().value
   if (oldest !== undefined) session.markedTasks.delete(oldest)
 }

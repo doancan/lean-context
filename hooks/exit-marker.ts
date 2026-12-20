@@ -30,13 +30,16 @@ export function endsCleanly(command: string): boolean {
 }
 
 // A command sent to the background on purpose reports its exit status as its
-// task's, so the marker cannot replace it there: the command runs in a group,
-// its status is printed as the marker line and then returned unchanged. The line
-// at the end of the task's output is what a later poll waits for.
+// task's, so the marker cannot replace it there: the command runs in a
+// subshell, its status is printed as the marker line and then returned
+// unchanged. The subshell keeps an `exit`, `exec` or `set -e` inside the
+// command from skipping the line; a background task keeps no directory or
+// variable change anyway. The line ending the task's output is what a later
+// poll waits for.
 const BACKGROUND_STATUS = 'lean_context_status'
-const BACKGROUND_PREFIX = '{ '
+const BACKGROUND_PREFIX = '( '
 const BACKGROUND_SUFFIX =
-  `\n}; ${BACKGROUND_STATUS}=$?; echo "[${MARKER_LABEL} $${BACKGROUND_STATUS}]"; (exit $${BACKGROUND_STATUS})`
+  `\n); ${BACKGROUND_STATUS}=$?; echo "[${MARKER_LABEL} $${BACKGROUND_STATUS}]"; (exit $${BACKGROUND_STATUS})`
 
 export function withBackgroundExitMarker(command: string): string {
   return BACKGROUND_PREFIX + command.trimEnd() + BACKGROUND_SUFFIX
