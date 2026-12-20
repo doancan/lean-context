@@ -139,10 +139,11 @@ async function statusFromTail($: EngineInterface, result: BashResult): Promise<n
 export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnswer, signal?: AbortSignal): Promise<BashAnswer> {
   const tally = (before: number, after: number) =>
     signal?.aborted === true ? Promise.resolve() : note($, current => addCondensation(current, before, after))
-  if (ran.deny !== undefined) return ran
   // A wait that reached its cap says so; that task may never end (a server), so it is not held again.
-  const givenUp = ran.isError === true ? undefined : gaveUpOn(ran.result.stdout)
+  // The read after it may fail (`grep -q` found nothing), so the note is looked for in a failure's text too.
+  const givenUp = gaveUpOn(ran.deny ?? (ran.isError === true ? (ran.text ?? '') : ran.result.stdout))
   if (givenUp !== undefined) session.markedTasks.delete(givenUp)
+  if (ran.deny !== undefined) return ran
   const command = withoutExitMarker(e.command)
   const isMarked = command !== e.command
   // A call marked before the switch went off is still unmarked here, so its status stays right.

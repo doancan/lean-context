@@ -25,7 +25,7 @@ out the ones it has nothing for:
 ### Changed
 
 - In a subagent, a runner command with no timeout of its own gets 240 s before it moves to the background, not 120 s.
-- The subagent report contract asks for fewer calls: read-only commands batched, and one sleep of 60 to 150 s rather than many short polls. The system-prompt guidance says which model fits which subagent work.
+- The subagent report contract asks for fewer calls: read-only commands batched, and one sleep of 60 to 110 s rather than many short polls. The system-prompt guidance says which model fits which subagent work.
 
 ## [1.1.0] - 2026-12-18
 

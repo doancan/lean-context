@@ -373,6 +373,22 @@ describe('background waits', () => {
     expect(seen[2]?.command).toBe(`sleep 60; tail ${OUT}/b4.output`)
   })
 
+  test('a capped wait whose read fails still lets the next poll through', async ($, on) => {
+    world(on)
+    const seen: string[] = []
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      seen.push(e.command)
+      if (e.command.includes('npm run dev')) return { result: { stdout: '', stderr: '', interrupted: false, ...background('b6') } } as never
+      return { deny: `Exit code 1\n${stillRunningNote("b6")}` } as never
+    })
+    await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true, agentId: 'a1' } as never)
+    const poll = `sleep 60; tail -5 ${OUT}/b6.output | grep -q Listening`
+    await $.tool.call({ tool: 'Bash', command: poll, agentId: 'a1' } as never)
+    await $.tool.call({ tool: 'Bash', command: poll, agentId: 'a1' } as never)
+    expect(seen[1]).toContain('while')
+    expect(seen[2]).toBe(poll)
+  })
+
   test('a poll the person refuses is not counted', async ($, on) => {
     world(on)
     on('tool.run', { tool: 'Bash' }, (_, e) =>

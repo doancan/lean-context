@@ -48,7 +48,7 @@ Finish with one report, the only thing your caller reads:
 - Open issues and anything you could not verify, stated plainly.
 Keep it under 300 words unless the task asks for more. Hold the project's quality bar: no shortcuts, no placeholder code.
 If the same action fails the same way twice, change approach instead of retrying.
-Every tool call re-reads your whole context, so make fewer of them: put independent read-only commands in one Bash call or one message of parallel calls. To wait for a background command, sleep 60 to 150 s before reading its output, not many short polls; a longer sleep moves to the background itself.`
+Every tool call re-reads your whole context, so make fewer of them: put independent read-only commands in one Bash call or one message of parallel calls. To wait for a background command, sleep 60 to 110 s before reading its output, not many short polls; a sleep past the Bash timeout (120 s unless set) moves to the background itself.`
 
 export function routeAgent(request: AgentRequest): AgentRoute {
   const prompt = request.prompt.includes(REPORT_CONTRACT_MARK)
