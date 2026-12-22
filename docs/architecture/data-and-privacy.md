@@ -39,6 +39,7 @@ The scratchpad is Claude Code's own per-session folder; Claude Code decides how 
 - For a whole-file read of a long source or Markdown file, its first 250 lines and an outline with line numbers.
 - One-line notes: a re-run whose output did not change, a retry loop, the context filling up.
 - The report contract added to every subagent's prompt, and a model chosen for an untyped subagent where none was set.
+- A note at the end of a large subagent's report, with the size of its context.
 
 The README's [What it does](../../README.md#what-it-does) table gives the exact rules for each.
 
