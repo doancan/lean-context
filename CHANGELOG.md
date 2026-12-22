@@ -14,7 +14,7 @@ out the ones it has nothing for:
 - **Fixed**: bug fixes.
 - **Security**: fixes and hardening that affect what the plugin reads, writes or removes.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-22
 
 ### Added
 
@@ -93,7 +93,8 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/doancan/lean-context/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/doancan/lean-context/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/doancan/lean-context/releases/tag/v1.0.0

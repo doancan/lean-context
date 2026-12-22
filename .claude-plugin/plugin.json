@@ -1,6 +1,6 @@
 {
   "name": "lean-context",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Keeps Claude Code sessions lean: condenses runner output without losing failures, slims fixed context, stops retry loops and routes subagents to the right model.",
   "author": { "name": "Doğancan", "url": "https://github.com/doancan" },
   "homepage": "https://github.com/doancan/lean-context",
