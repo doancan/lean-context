@@ -151,6 +151,18 @@ function reportsStatusOnly(command: string): boolean {
   return STATUS_PROGRAMS.has(lastStageWords(command)[0] ?? '')
 }
 
+/**
+ * Whether the line ends in a command that puts its own exit status in the run's
+ * place (`npm test; echo "exit=$?"`, `npm test || true`). After `&&` it runs only
+ * on a pass, and `exit` passes a status on.
+ */
+export function hidesStatus(command: string): boolean {
+  const commands = commandsOf(command)
+  const last = commands.at(-1) ?? ''
+  if (commands.length < 2 || !reportsStatusOnly(last) || lastStageWords(last)[0] === 'exit') return false
+  return !command.trimEnd().endsWith(`&&${last.trimEnd()}`)
+}
+
 export function condensePolicy(command: string): CondensePolicy {
   // A compound line is judged by its last command that does more than report
   // a status, whose output ends the stream.

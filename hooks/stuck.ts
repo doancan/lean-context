@@ -10,9 +10,13 @@ const REPEAT_THRESHOLD = 3
 const HISTORY_LIMIT = 12
 // A command that waits before it looks (`sleep 60; grep -q done log`) is meant to be repeated.
 const WAITS_FIRST = /^sleep \d/
-// How many failed, as a runner's summary says it; `attempt 3 failed` counts tries and is not one.
-const FAILURE_COUNT = /(?:^|[,;:(|=]|\bfound)\s*(\d+) (?:tests? )?(?:failed|failing|failures?|fail|errors?)\b/gi
+// How many failed, in the forms runners' summaries take. Any other number beside
+// a failure (a time, a pid, `attempt 3 failed`) changes with each try of a loop.
+const FAILURE_COUNT =
+  /^\s*Tests:?\s.*?\b(\d+) failed\b|(?:^[\s=]*|\bpassed; |\bfound |\bproblems? \(|\bdue to |\bwith )(\d{1,6}) (?:previous )?(?:failed|failures?|fail|errors?)\b|\bFAILED \((?:failures|errors)=(\d+)/i
 const MAX_COUNTS = 3
+// Enough of a line to tell failures apart; a longer one (a minified file, a blob) is not worth the time.
+const MAX_LINE_CHARS = 500
 
 export type Attempt = {
   /** What was tried: a normalized command, or `Edit <path>`. */
@@ -72,7 +76,10 @@ export function normalizeAction(text: string): string {
  * many tests or checks failed: fewer of them is progress, not a loop.
  */
 export function failureSignature(errorText: string): string {
-  const failureLines = errorText.split('\n').filter(line => /error|fail|exception|panic|not found|denied|cannot/i.test(line))
+  const failureLines = errorText
+    .split('\n')
+    .filter(line => /error|fail|exception|panic|not found|denied|cannot/i.test(line))
+    .map(line => line.slice(0, MAX_LINE_CHARS))
   const signature = failureLines
     .slice(0, 5)
     .join('\n')
@@ -81,6 +88,9 @@ export function failureSignature(errorText: string): string {
     .replace(/\d+/g, '#')
     .slice(0, 400)
   if (signature.length === 0) return errorText.slice(0, 200)
-  const counts = failureLines.flatMap(line => [...line.matchAll(FAILURE_COUNT)].map(match => match[1])).slice(-MAX_COUNTS)
+  const counts = failureLines
+    .map(line => FAILURE_COUNT.exec(line)?.slice(1).find(count => count !== undefined))
+    .filter(count => count !== undefined)
+    .slice(-MAX_COUNTS)
   return counts.length === 0 ? signature : `${signature} [${counts.join(',')}]`
 }

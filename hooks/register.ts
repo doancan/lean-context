@@ -97,7 +97,7 @@ async function outlineFor($: EngineInterface, path: string): Promise<string | un
   const { size } = await $.fs.stat(path)
   if (size < OUTLINE_MIN_BYTES || size > MAX_OUTLINE_READ_BYTES) return undefined
   const text = await $.fs.read(path)
-  const totalLines = text.split('\n').length
+  const totalLines = text.replace(/\n$/, '').split('\n').length
   if (totalLines <= OUTLINE_MIN_LINES) return undefined
   const found = outline(text, path)
   return isOutlineUseful(found.count, totalLines) ? outlineNote(path, totalLines, found.text) : undefined

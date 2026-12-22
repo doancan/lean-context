@@ -14,7 +14,7 @@ const LARGE_CONTEXT_TOKENS = 120_000
 
 /** The note a finished agent's report ends with; undefined when resuming it late is cheap enough. */
 export function coldAgentNote(agent: Pick<AgentInfo, 'tokenCount' | 'lastRequest'> | undefined): string | undefined {
-  if (agent === undefined || agent.tokenCount < LARGE_CONTEXT_TOKENS || agent.lastRequest?.cacheTtl === '1h') return undefined
+  if (agent === undefined || agent.tokenCount < LARGE_CONTEXT_TOKENS || agent.lastRequest?.cacheTtl !== '5m') return undefined
   return (
     `[${PLUGIN_NAME}: this agent holds ${Math.round(agent.tokenCount / 1000)}k tokens, cached for five minutes. A message to it after that pays to write them all again. ` +
     'For later follow-up, start a new agent with this report and the file paths it needs, unless the work depends on details only this agent read.]'

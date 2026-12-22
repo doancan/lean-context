@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { modelReminder, routeAgent } from '../hooks/agent-router'
 import { BACKGROUND_WAIT_SECONDS, gaveUpOn, parsePoll, stillRunningNote, waitingPoll } from '../hooks/background-wait'
-import { condensePolicy, isRoutineRun } from '../hooks/command-policy'
+import { condensePolicy, hidesStatus, isRoutineRun } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, MAX_CONDENSED_CHARS, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
 import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
@@ -158,6 +158,13 @@ describe('command policy', () => {
   })
 })
 
+describe('a status the command reports itself', () => {
+  test('is told from one the shell reports', () => {
+    expect(['npm test; echo "exit=$?"', 'make test\necho EXIT=$?', 'npm test || true', 'npm test; echo "s=${?}"', 'npm test; echo done'].filter(command => !hidesStatus(command))).toEqual([])
+    expect(['npm test', 'npm test && echo done', 'echo "$?"; npm test', 'npm ci && npm test', 'npm test; exit $?', 'echo done'].filter(hidesStatus)).toEqual([])
+  })
+})
+
 describe('routine runs', () => {
   test('a known test, build, lint or install task is routine', () => {
     const routine = [
@@ -188,6 +195,7 @@ describe('agent router', () => {
   test('the report contract tells a subagent which model its own agents need', () => {
     const { prompt } = routeAgent({ prompt: 'p', description: 'Implement parser' })
     expect(prompt).toContain('sonnet for well-specified implementation')
+    expect(prompt).toContain('Do not end your turn while a command whose result you need is still running')
   })
 
   test('the report contract is added once', () => {
@@ -277,6 +285,12 @@ describe('loop signature', () => {
       n => `FAILED tests/a.py::test_b\n=== ${n} failed, 10 passed in 1.${n}s ===`,
       n => `a.py:3: error: bad\nFound ${n} errors in 2 files`,
       n => `error: 'x' is wrong\n ${n} fail\n 12 pass`,
+      n => `FAIL src/a.test.ts\n Test Files  1 failed (1)\n      Tests  ${n} failed | 3 passed (20)`,
+      n => `Tests:       1 skipped, ${n} failed, 20 total`,
+      n => `error: could not compile \`app\` due to ${n} previous errors`,
+      n => `ERROR: test_a\nFAILED (failures=${n}, errors=1)`,
+      n => `Executed 40 tests, with ${n} failures (0 unexpected) in 0.5 seconds`,
+      n => `a.js\n  1:1  error  bad\n✖ ${n + 2} problems (${n} errors, 2 warnings)`,
     ]
     for (const summary of summaries) {
       expect(failureSignature(summary(17))).not.toBe(failureSignature(summary(9)))
@@ -285,7 +299,17 @@ describe('loop signature', () => {
   })
 
   test('a number that only counts tries does not hide a loop', () => {
-    expect(failureSignature('Error: attempt 3 failed')).toBe(failureSignature('Error: attempt 4 failed'))
+    const tries: ((n: number) => string)[] = [
+      n => `Error: attempt ${n} failed`, n => `2026-01-01 12:00:0${n} ERROR db failed`, n => `12:00:0${n} failed to connect`,
+      n => `pid=12${n} failed`, n => `worker:12${n} error`,
+    ]
+    for (const line of tries) expect(failureSignature(line(3))).toBe(failureSignature(line(4)))
+  })
+
+  test('one very long line of digits is compared quickly', () => {
+    const started = performance.now()
+    failureSignature(`error ${'7'.repeat(100_000)}`)
+    expect(performance.now() - started).toBeLessThan(500)
   })
 
   test('waiting for something is not a loop', () => {

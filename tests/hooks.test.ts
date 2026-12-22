@@ -4,9 +4,10 @@ import type { Engine } from 'claude-code/testing'
 
 import { REPORT_CONTRACT_MARK } from '../hooks/agent-router'
 import { stillRunningNote } from '../hooks/background-wait'
+import { STORE_ENABLED } from '../hooks/config'
 import { EXIT_MARKER_SUFFIX, withBackgroundExitMarker } from '../hooks/exit-marker'
 import { PLUGIN_NAME } from '../hooks/name'
-import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, reasonOf, stdoutOf, testOutput } from './helpers'
+import { exitLine, jestFailures, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, reasonOf, stdoutOf, testOutput } from './helpers'
 
 /** The world beneath the plugin: a store, a scratchpad, a recorded disk. */
 function world(on: On, options: { isWriteRefused?: boolean; isInfoBroken?: boolean; store?: Record<string, unknown> } = {}) {
@@ -159,6 +160,14 @@ describe('exit marker', () => {
     code = -1
     expect(stdoutOf(await $.tool.call({ tool: 'Bash', command: 'python3 unknown.py' })).length).toBeLessThan(stdout.length)
     expect(files.size).toBe(2)
+  })
+
+  test('a run that prints its own status is shown as a failure would be', async ($, on) => {
+    world(on)
+    const stdout = `${jestFailures(12)}\n${testOutput(200)}\nexit=1`
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    const shown = stdoutOf(await $.tool.call({ tool: 'Bash', command: 'npm test; echo "exit=$?"' }))
+    expect(Array.from({ length: 12 }, (_, i) => `"total": ${901 + i},`).filter(total => !shown.includes(total))).toEqual([])
   })
 
   test('output Claude Code already cut is never called the full output', async ($, on) => {
@@ -398,7 +407,7 @@ describe('agent reports', () => {
   })
 
   test('a small agent\'s is left as it is', async ($, on) => {
-    expect((await delivered($, on, { tokenCount: 60_000, lastRequest })).text).toBe('Outcome: done')
+    expect((await delivered($, on, { tokenCount: 119_000, lastRequest })).text).toBe('Outcome: done')
   })
 
   test('an agent cached for an hour gets no note', async ($, on) => {
@@ -407,6 +416,17 @@ describe('agent reports', () => {
 
   test('a report another plugin took stays taken', async ($, on) => {
     expect(await delivered($, on, { tokenCount: 187_400, lastRequest }, { consumed: 'kept' })).toEqual({ consumed: 'kept' })
+  })
+
+  test('nothing is added while the plugin is off', async ($, on) => {
+    mock.store(on, { [STORE_ENABLED]: false })
+    on('agent.list', () => ({ value: [{ id: 'agent-1', tokenCount: 187_400, lastRequest }] }) as never)
+    on('agent.report', () => ({ text: REPORT.text }) as never)
+    expect(await $.agent.report(REPORT as never)).toEqual({ text: REPORT.text } as never)
+  })
+
+  test('a report that is empty stays empty, so the caller is told of the stop alone', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 187_400, lastRequest }, { text: '' })).text).toBe('')
   })
 
   test('a failed lookup leaves the report whole', async ($, on) => {
@@ -586,7 +606,7 @@ describe('read outline', () => {
   test('a file Read shows whole, and one whose outline would name little, are read as asked', async ($, on) => {
     world(on)
     const sources: Record<string, string> = {
-      '/mid.ts': Array.from({ length: 1200 }, (_, i) => `export function f${i}() { return ${i} }`).join('\n'),
+      '/mid.ts': `${Array.from({ length: 2000 }, (_, i) => `export function f${i}() { return ${i} }`).join('\n')}\n`,
       '/arrows.ts': Array.from({ length: 2400 }, (_, i) => (i % 20 === 0 ? `const f${i} = () => {` : `  use(${i}) // padding padding`)).join('\n'),
     }
     const sourceOf = (e: unknown) => sources[(e as { path: string }).path] ?? ''

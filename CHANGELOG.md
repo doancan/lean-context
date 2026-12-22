@@ -24,14 +24,15 @@ out the ones it has nothing for:
 
 ### Changed
 
-- The reminder that sonnet fits well-specified implementation work also reaches a subagent that chose opus. It now names the prices of Sonnet 5.6 and Opus 5.6.
+- The reminder that sonnet fits well-specified implementation work also reaches a subagent that chose opus. It now names Sonnet 5.6 and Opus 5.6.
 - The read outline steps in only past 2,000 lines, where Claude Code's own Read would stop at a first page, and only when it names enough of the file. Shorter files are read as asked.
 - Checked against Claude Code 2.1.355.
 - Failures are shown whole while they fit, their titles first; a cap on errors of one shape applies only once the room runs out. A condensed output stays under 9,000 characters, so Claude Code does not cut it again.
 
 ### Fixed
 
-- The loop guard no longer takes a falling number of failed tests, or a repeated wait, for a loop.
+- The loop guard no longer takes a falling number of failures in a runner's summary, or a repeated wait, for a loop.
+- A failing run whose command hides its status (`npm test; echo "exit=$?"`) is no longer condensed as tightly as a pass.
 - A runner that prints data (`python3 report.py`, `cargo tree`, `terraform plan`, `docker compose logs`), is asked for data (`pytest --collect-only`, `eslint -f json`), or shares its line with a command that may print something else (`git diff && cargo test`), is no longer trimmed on a pass unless Claude Code would cut it anyway.
 - A failed `cd web && npm test` no longer leaves the main conversation's next command in `web`.
 - A command that uses `exec`, `trap`, `exit` or an open heredoc is no longer given a status line, which could lose its status or land in a file.

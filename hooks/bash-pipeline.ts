@@ -5,7 +5,7 @@
 import type { BuiltinToolResults, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { gaveUpOn } from './background-wait'
-import { condensePolicy, isRoutineRun } from './command-policy'
+import { condensePolicy, hidesStatus, isRoutineRun } from './command-policy'
 import { CLAUDE_CODE_CUT, condense, optionsFor } from './condense'
 import {
   ERROR_TEXT_CHARS,
@@ -199,8 +199,10 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
     return { result: { ...unsaved(result), stdout: pointer, stderr: '' } }
   }
 
+  // A zero that is not the run's own may hide a failure, so its output is given a failure's room.
+  const outcome = exitCode === 0 && hidesStatus(command) ? undefined : exitCode
   const shown = mayCondense(command, output.length, exitCode)
-    ? await condensed($, e.tool_use_id, output, result.persistedOutputPath, isUnknown ? undefined : exitCode)
+    ? await condensed($, e.tool_use_id, output, result.persistedOutputPath, outcome)
     : undefined
   if (shown !== undefined) {
     const before = shownWithoutPlugin(output.length, isFailed, savedPreviewOf(result, ran))
