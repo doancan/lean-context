@@ -2,17 +2,21 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { modelReminder, routeAgent } from '../hooks/agent-router'
 import { BACKGROUND_WAIT_SECONDS, gaveUpOn, parsePoll, stillRunningNote, waitingPoll } from '../hooks/background-wait'
-import { condensePolicy } from '../hooks/command-policy'
-import { classify, collapseRepeats, condense, normalizeLines } from '../hooks/condense'
+import { condensePolicy, isRoutineRun } from '../hooks/command-policy'
+import { classify, collapseRepeats, condense, MAX_CONDENSED_CHARS, normalizeLines } from '../hooks/condense'
 import { compactAgentListing, compactSkillListing, compactSuperpowers, SUPERPOWERS_PRIMER } from '../hooks/context-diet'
 import { advanceContextGuard, compactionFill, NO_CONTEXT_WARNING } from '../hooks/context-guard'
-import { canMarkExit, isBackgroundMarked, readExitMarker, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
+import { canMarkExit, changesDirectory, endsCleanly, isBackgroundMarked, readExitMarker, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from '../hooks/exit-marker'
 import { isOutlineable, outline } from '../hooks/read-outline'
 import { EMPTY_LEDGER, ledgerFrom, statusLine, turnSummary } from '../hooks/ledger'
 import { checkRepeat } from '../hooks/repeat-guard'
 import { formatUsage } from '../hooks/usage-report'
 import { EMPTY_TRACKER, failureSignature, recordAttempt } from '../hooks/stuck'
-import { exitLine } from './helpers'
+import { ERROR_TEXT_CHARS } from '../hooks/config'
+import { exitLine, jestFailures } from './helpers'
+
+// What the exit code and a loop note may add to a failure sent whole.
+const ROOM_FOR_NOTES = 500
 
 const filler = (count: number) => Array.from({ length: count }, (_, i) => `compiling crate_${i} v0.1.${i}`)
 
@@ -51,6 +55,85 @@ describe('condense', () => {
     expect(out.text.length).toBeLessThan(10_000)
   })
 
+  test('failures of one shape all keep their title, place and difference while they fit', () => {
+    const raw = `${filler(150).join('\n')}\n${jestFailures(12)}`
+    const { text, isCondensed } = condense(raw)
+    expect(isCondensed).toBe(true)
+    for (let failure = 1; failure <= 12; failure++) {
+      expect(text).toContain(`computes total for order ${failure}\n`)
+      expect(text).toContain(`total-${failure}.test.ts`)
+      expect(text).toContain(`"total": ${1000 + failure},`)
+      expect(text).toContain(`"total": ${900 + failure},`)
+    }
+  })
+
+  test('failures past the budget keep their titles first, and the text stays under the cut of an error', () => {
+    const raw = `${filler(150).join('\n')}\n${jestFailures(60)}`
+    const { text } = condense(raw)
+    const titles = text.match(/● cart › /g) ?? []
+    expect(titles.length).toBe(60)
+    expect(text).toContain(`"total": ${1000 + 1},`)
+    expect(text.length).toBeLessThanOrEqual(MAX_CONDENSED_CHARS)
+  })
+
+  test('captured console output does not take the failures\' room', () => {
+    const log = Array.from({ length: 100 }, (_, i) => `  ● Console\n\n${`    console.log ${'z'.repeat(i % 9)} rendered\n`.repeat(8)}`).join('\n')
+    const { text } = condense(`${log}\n${jestFailures(8)}\n${filler(60).join('\n')}`)
+    const totals = Array.from({ length: 8 }, (_, i) => `"total": ${901 + i},`)
+    expect(totals.filter(total => !text.includes(total))).toEqual([])
+  })
+
+  test('an output that quotes many cut lines keeps only a few', () => {
+    const quoting = Array.from({ length: 200 }, (_, i) => `log line ${i}\n... [${i} characters truncated] ...`).join('\n')
+    const middle = `${filler(100).join('\n')}\n${quoting}\n${filler(100).join('\n')}`
+    expect(condense(middle).text.match(/characters truncated/g)?.length).toBe(3)
+  })
+
+  test('a failure Claude Code would cut is condensed however little that saves', () => {
+    for (let failures = 24; failures <= 40; failures++) {
+      const raw = jestFailures(failures)
+      if (raw.length <= ERROR_TEXT_CHARS - ROOM_FOR_NOTES) continue
+      const { text, isCondensed } = condense(raw)
+      expect(isCondensed).toBe(true)
+      expect(text.length).toBeLessThanOrEqual(MAX_CONDENSED_CHARS)
+    }
+  })
+
+  test('each runner\'s own title line is kept when failures outgrow the room', () => {
+    const titles: ((i: number) => string)[] = [
+      i => `thread 'suite::case_${i}' (5478${i}) panicked at src/lib.rs:${i}:9:`,
+      i => `./main.go:${i}:5: undefined: symbol${i}`,
+      i => `/app/CartTests.swift:${i}: error: -[CartTests test${i}] : XCTAssertEqual failed`,
+      i => `src/a.c:${i}:3: fatal error: 'part${i}.h' file not found`,
+    ]
+    for (const title of titles) {
+      const raw = Array.from({ length: 60 }, (_, i) => `${title(i + 100)}\n${`  detail ${'y'.repeat(60)}\n`.repeat(4)}`).join('\n')
+      const { text } = condense(raw)
+      expect(Array.from({ length: 60 }, (_, i) => title(i + 100)).filter(line => !text.includes(line))).toEqual([])
+    }
+  })
+
+  test('a compiler error past the budget keeps the place given right under its title', () => {
+    const errors = Array.from({ length: 60 }, (_, i) =>
+      [`error[E0308]: mismatched types in call ${i}`, `   --> src/part_${i}.rs:${i + 10}:9`, '    |', `${i + 10} |     let total: u32 = "${'x'.repeat(200)}";`, '    |                ---   ^^^^ expected `u32`, found `&str`', ''].join('\n'))
+    const { text } = condense([...filler(100), ...errors].join('\n'))
+    expect(text.match(/^error\[E0308\]/gm)?.length).toBe(60)
+    expect(text.match(/--> src\/part_\d+\.rs:\d+:9/g)?.length).toBe(60)
+    expect(text.length).toBeLessThanOrEqual(MAX_CONDENSED_CHARS)
+  })
+
+  test('long lines at the head, the tail and in errors never pass the limit', () => {
+    const wide = Array.from({ length: 300 }, (_, i) => `error ${String.fromCharCode(97 + (i % 26)).repeat(700)}`).join('\n')
+    expect(condense(wide).text.length).toBeLessThanOrEqual(MAX_CONDENSED_CHARS)
+    const wideWarnings = Array.from({ length: 300 }, (_, i) => `warning ${'v'.repeat(i % 7)} ${'w'.repeat(700)}`).join('\n')
+    expect(condense(wideWarnings).text.length).toBeLessThanOrEqual(MAX_CONDENSED_CHARS)
+  })
+
+  test("Claude Code's own line about a cut is always kept", () => {
+    const cut = `${filler(200).join('\n')}\n\n... [20012 characters truncated] ...\n\n${filler(200).join('\n')}`
+    expect(condense(cut).text).toContain('... [20012 characters truncated] ...')
+  })
+
   test('the omission marker counts what it hid', () => {
     const out = condense(filler(400).join('\n'))
     expect(out.text).toMatch(/… \[\d+ lines omitted\] …/)
@@ -72,6 +155,32 @@ describe('command policy', () => {
     expect(condensePolicy('kubectl logs api-0')).toBe('never')
     expect(condensePolicy('git status')).toBe('oversized-only')
     expect(condensePolicy('some-tool --report')).toBe('oversized-only')
+  })
+})
+
+describe('routine runs', () => {
+  test('a known test, build, lint or install task is routine', () => {
+    const routine = [
+      'cargo test --workspace', 'cargo +nightly clippy', 'npm test', 'npm run test:unit', 'npm ci', 'npx tsc --noEmit', 'bunx vitest run',
+      'python3 -m pytest -q', 'uv run pytest', 'bundle exec rspec', 'go vet ./...', 'docker compose build', 'terraform init', 'make', 'make check',
+      'pnpm --filter web test', 'export CI=1; mkdir -p out && npm test', 'git pull && npm ci',
+      './scripts/check.sh', 'cd web && CI=1 npx vitest run', 'timeout 60 swift build; echo "exit=$?"', 'npm test 2>&1', 'pytest -n 4', 'make build &> /dev/null',
+    ]
+    expect(routine.filter(command => !isRoutineRun(command))).toEqual([])
+  })
+
+  test('a runner that prints data, or shares its line with a content read, is not', () => {
+    const data = [
+      'python3 report.py', 'node -e "print()"', 'cargo tree', 'cargo run', 'cargo metadata', 'npm ls --all', 'npm run report', 'terraform plan',
+      'docker compose logs api', 'docker exec db psql', 'go doc fmt', './scripts/report.sh', 'make report',
+      'git diff && cargo test', 'sed -n 1,80p a.ts; npm test', 'cargo test; python3 report.py', 'python3 report.py; cargo test', 'git status', 'cargo run test',
+      'git status && npm test', './report && npm test', 'cargo build && ./target/debug/report', 'env && npm test',
+      'for f in *.md; do cat $f; done; npm test', 'echo "$(cat big.txt)"; npm test',
+      'pytest --collect-only', 'jest --listTests', 'cargo test -- --list', 'eslint -f json src', 'xcodebuild -showBuildSettings',
+      'cargo build --message-format=json', 'npx tsc --showConfig', 'ruff check --diff', 'ruff format --diff .', 'ruff rule F401', 'pytest --fixtures',
+      'make -n build', 'ninja -t targets', 'go test -bench=. ./...', 'npm test & python3 report.py', 'docker compose exec test cat /etc/hosts',
+    ]
+    expect(data.filter(command => isRoutineRun(command))).toEqual([])
   })
 })
 
@@ -176,6 +285,32 @@ describe('exit marker parsing', () => {
     expect(canMarkExit('npm run dev &', false)).toBe(false)
     expect(canMarkExit('a && b', false)).toBe(true)
     expect(canMarkExit('make \\', false)).toBe(false)
+  })
+})
+
+describe('commands the marker would change', () => {
+  test('one that replaces the shell, sets an exit trap or exits itself is not marked', () => {
+    const unsafe = ['exec npm test', 'exec > out.log; npm test', "trap 'rm -f x' EXIT; npm test", 'npm test; exit 0', 'npm test || exit 2', 'if npm test; then exit 0; fi']
+    expect(unsafe.filter(command => canMarkExit(command, false))).toEqual([])
+    const safe = ['bundle exec rspec', 'docker compose exec web npm test', 'npm run exit-check', 'echo "exec"; npm test']
+    expect(safe.filter(command => !canMarkExit(command, false))).toEqual([])
+  })
+
+  test('an open heredoc takes no line after it, a closed one does', () => {
+    expect(endsCleanly('cat > a.txt <<EOF\nnpm test')).toBe(false)
+    expect(endsCleanly("python3 - <<'PY'\nprint(1)\nPY")).toBe(true)
+    expect(endsCleanly('cat <<-END\n\tx\n\tEND\nnpm test')).toBe(true)
+    expect(['cat <<\\EOF\nnpm test', "cat <<'E-F'\nnpm test", 'cat <<"A B"\nnpm test'].some(endsCleanly)).toBe(false)
+    expect(endsCleanly('grep x <<< "$text"')).toBe(true)
+  })
+
+  test('a directory change is seen wherever it starts a command', () => {
+    const changing = [
+      'cd web && npm test', 'pushd web; npm test', 'npm ci && cd web && npm test',
+      'if cd web; then npm test; fi', '! cd web; npm test', 'time cd web', 'CI=1 cd web && npm test', 'builtin cd web && npm test',
+    ]
+    expect(changing.filter(command => !changesDirectory(command))).toEqual([])
+    expect(['npm test', 'npm --prefix cd test', 'make -C web cd'].some(changesDirectory)).toBe(false)
   })
 })
 

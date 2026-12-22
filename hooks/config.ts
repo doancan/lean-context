@@ -20,6 +20,8 @@ export const STDERR_DIVIDER = '\n--- stderr ---\n'
 export const OVERSIZED_CHARS = 30_000
 // Claude Code shows a failed command's output cut to about this many characters.
 export const ERROR_TEXT_CHARS = 10_000
+// The longest failure sent whole: the exit code and a loop note must still fit under that cut.
+export const MAX_WHOLE_ERROR_CHARS = 9_500
 // What Claude Code's preview of a saved output is taken as when its text is missing
 // (one measured 2,258 characters; the real preview text is used when present).
 export const SAVED_PREVIEW_CHARS = 2_000
@@ -38,7 +40,7 @@ export const MAX_TRACKED_LOOPS = 64
 export const MAX_KEPT_LOGS = 200
 // A subagent's runner (tests, builds) with no timeout of its own gets this one
 // instead of Claude Code's two minutes: past that it would move to the
-// background, and the subagent, which hears of no task ending, polls it. The
+// background, and the subagent polls it, or ends its turn and is woken with a cold cache. The
 // engine cuts a background subagent's commands to 180 s; a foreground subagent
 // gets the whole 240 s. Both stay inside the prompt cache's five-minute lifetime.
 export const SUBAGENT_RUNNER_TIMEOUT_MS = 240_000

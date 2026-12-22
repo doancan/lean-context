@@ -6,7 +6,7 @@ import { REPORT_CONTRACT_MARK } from '../hooks/agent-router'
 import { stillRunningNote } from '../hooks/background-wait'
 import { EXIT_MARKER_SUFFIX, withBackgroundExitMarker } from '../hooks/exit-marker'
 import { PLUGIN_NAME } from '../hooks/name'
-import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, stdoutOf, testOutput } from './helpers'
+import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, reasonOf, stdoutOf, testOutput } from './helpers'
 
 /** The world beneath the plugin: a store, a scratchpad, a recorded disk. */
 function world(on: On, options: { isWriteRefused?: boolean; isInfoBroken?: boolean; store?: Record<string, unknown> } = {}) {
@@ -122,6 +122,77 @@ describe('Bash output', () => {
 })
 
 describe('exit marker', () => {
+  test('data a runner printed on a pass is left whole', async ($, on) => {
+    const files = world(on)
+    const stdout = Array.from({ length: 200 }, (_, i) => `${i}\tcustomer-${i * 7}\t${i}.50\tregion-${i % 9}`).join('\n')
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    for (const command of ['python3 report.py', 'terraform plan', 'git diff && cargo test']) {
+      expect(stdoutOf(await $.tool.call({ tool: 'Bash', command }))).toBe(stdout)
+    }
+    expect(files.size).toBe(0)
+  })
+
+  test('a failing script keeps its log: whole while Claude Code would show it whole, condensed past that', async ($, on) => {
+    const files = world(on)
+    let stdout = testOutput(150, [70])
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: `${stdout}${exitLine(1)}`, stderr: '', interrupted: false } }) as never)
+    const short = await $.tool.call({ tool: 'Bash', command: 'python3 report.py' })
+    expect(reasonOf(short)).toContain(`Exit code 1\n${stdout}`)
+    stdout = testOutput(3000, [1500])
+    const long = await $.tool.call({ tool: 'Bash', command: 'python3 report.py --all' })
+    expect(reasonOf(long)).toContain('renders 1500')
+    expect([...files.values()]).toContain(stdout)
+  })
+
+  test('a data runner is condensed only past what Claude Code would show: more for a pass than for a failure', async ($, on) => {
+    const files = world(on)
+    let code = 0
+    const stdout = testOutput(500)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: code < 0 ? stdout : `${stdout}${exitLine(code)}`, stderr: '', interrupted: false } }) as never)
+    expect(stdout.length).toBeGreaterThan(10_000)
+    expect(stdout.length).toBeLessThan(30_000)
+    expect(stdoutOf(await $.tool.call({ tool: 'Bash', command: 'python3 pass.py' }))).toBe(stdout)
+    expect(files.size).toBe(0)
+    code = 1
+    expect(reasonOf(await $.tool.call({ tool: 'Bash', command: 'python3 fail.py' })).length).toBeLessThan(stdout.length)
+    expect(files.size).toBe(1)
+    code = -1
+    expect(stdoutOf(await $.tool.call({ tool: 'Bash', command: 'python3 unknown.py' })).length).toBeLessThan(stdout.length)
+    expect(files.size).toBe(2)
+  })
+
+  test('output Claude Code already cut is never called the full output', async ($, on) => {
+    world(on)
+    const text = `Exit code 2\n${testOutput(150)}\n\n... [20012 characters truncated] ...\n\n${testOutput(150)}`
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test || npm run test:retry' })
+    const shown = reasonOf(ran)
+    expect(shown).toContain('... [20012 characters truncated] ...')
+    expect(shown).not.toContain('Full output')
+    expect(shown).toContain('already cut')
+    expect(shown).toContain(LOG_DIR)
+  })
+
+  test('a data runner\'s failure that Claude Code already cut is passed on as it is', async ($, on) => {
+    const files = world(on)
+    const text = `Exit code 2\n${testOutput(150)}\n\n... [20012 characters truncated] ...\n\n${testOutput(150)}`
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    expect(reasonOf(await $.tool.call({ tool: 'Bash', command: 'python3 report.py || exit 2' }))).toBe(text)
+    expect(files.size).toBe(0)
+  })
+
+  test('a directory change is marked in a subagent only, where it does not outlive the call', async ($, on) => {
+    world(on)
+    const commands: string[] = []
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      commands.push(e.command)
+      return { result: { stdout: 'x', stderr: '', interrupted: false } } as never
+    })
+    await $.tool.call({ tool: 'Bash', command: 'cd app && npm test' })
+    await $.tool.call({ tool: 'Bash', command: 'cd app && npm test', agentId: 'agent-1' } as never)
+    expect(commands).toEqual(['cd app && npm test', `cd app && npm test${EXIT_MARKER_SUFFIX}`])
+  })
+
   test('a runner command is marked, and a failure past Claude Code\'s cut keeps its error status', async ($, on) => {
     world(on)
     const commands: string[] = []

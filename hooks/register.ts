@@ -23,7 +23,7 @@ import {
   compactSuperpowers,
   RARELY_USED_TOOLS,
 } from './context-diet'
-import { canMarkExit, endsCleanly, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from './exit-marker'
+import { canMarkExit, changesDirectory, endsCleanly, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from './exit-marker'
 import { COMPACT_INSTRUCTIONS, GUIDANCE_SECTION, GUIDANCE_SECTION_ID } from './guidance'
 import { EMPTY_LEDGER, formatReport, mergeLedgers } from './ledger'
 import { PLUGIN_NAME } from './name'
@@ -146,6 +146,8 @@ function plannedBash(e: BashCall): { readonly call: BashCall; readonly isPollWai
     return { call: endsCleanly(e.command) ? { ...e, command: withBackgroundExitMarker(e.command) } : e, isPollWait: false }
   }
   if (condensePolicy(e.command) !== 'runner' || !canMarkExit(e.command, false)) return { call: e, isPollWait: false }
+  // A subagent's directory change ends with its call, so only the main loop's is left unmarked.
+  if (e.agentId === undefined && changesDirectory(e.command)) return { call: e, isPollWait: false }
   const isSubagentDefault = e.agentId !== undefined && e.timeout === undefined
   const marked = { ...e, command: withExitMarker(e.command) }
   return { call: isSubagentDefault ? { ...marked, timeout: SUBAGENT_RUNNER_TIMEOUT_MS } : marked, isPollWait: false }

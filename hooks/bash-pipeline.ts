@@ -5,11 +5,12 @@
 import type { BuiltinToolResults, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { gaveUpOn } from './background-wait'
-import { condensePolicy, type CondensePolicy } from './command-policy'
-import { condense, optionsFor } from './condense'
+import { condensePolicy, isRoutineRun } from './command-policy'
+import { CLAUDE_CODE_CUT, condense, optionsFor } from './condense'
 import {
   ERROR_TEXT_CHARS,
   MAIN_LOOP,
+  MAX_WHOLE_ERROR_CHARS,
   OVERSIZED_CHARS,
   SAVED_PREVIEW_CHARS,
   STDERR_DIVIDER,
@@ -27,12 +28,27 @@ type BashRun = Extract<ToolCallInput, { readonly tool: 'Bash' }>
 type BashResult = BuiltinToolResults['Bash']
 type BashAnswer = ToolCallResult<'Bash'>
 
-function mayCondense(policy: CondensePolicy, length: number): boolean {
-  return policy === 'runner' || (policy === 'oversized-only' && length > OVERSIZED_CHARS)
+/**
+ * Whether an output may be condensed. A routine run's always may; any other
+ * runner or command only past the length Claude Code would cut it at, which is
+ * lower for a failure. An unknown status is read as a failure.
+ */
+function mayCondense(command: string, length: number, exitCode: number | undefined): boolean {
+  if (condensePolicy(command) === 'never') return false
+  if (isRoutineRun(command)) return true
+  return length > (exitCode === 0 ? OVERSIZED_CHARS : MAX_WHOLE_ERROR_CHARS)
 }
 
 function footer(path: string, totalLines: number, keptLines: number): string {
   return `\n[${PLUGIN_NAME}: showed ${keptLines} of ${totalLines} lines. Full output: ${path} — grep or sed it rather than re-running.]`
+}
+
+/** The footer of an output Claude Code cut before the plugin saw it: the log holds only what was left. */
+function cutFooter(path: string, totalLines: number, keptLines: number): string {
+  return (
+    `\n[${PLUGIN_NAME}: showed ${keptLines} of the ${totalLines} lines Claude Code left: it had already cut this output, and the rest was not kept. ` +
+    `What it left: ${path}. For the rest, run the command again with its output sent to a file.]`
+  )
 }
 
 function withNudge(text: string, nudge: string | undefined): string {
@@ -69,12 +85,13 @@ async function condensed(
   text: string,
   savedPath: string | undefined,
   exitCode: number | undefined,
+  footerFor = footer,
 ): Promise<string | undefined> {
   const out = condense(text, optionsFor(exitCode))
   if (!out.isCondensed) return undefined
   const path = savedPath ?? (await keepFullLog($, callId, text))
   if (path === undefined) return undefined
-  return out.text + footer(path, out.totalLines, out.keptLines)
+  return out.text + footerFor(path, out.totalLines, out.keptLines)
 }
 
 /** A call that failed before or without its marker: Claude Code already cut this text. */
@@ -84,13 +101,14 @@ async function onError(
   ran: BashAnswer,
   loop: string,
   action: string,
-  policy: CondensePolicy,
+  command: string,
   signal: AbortSignal | undefined,
 ): Promise<BashAnswer> {
   const errorText = ran.text ?? ''
   const nudge = await track($, loop, action, failureSignature(errorText) || 'failed', signal)
-  const shown = mayCondense(policy, errorText.length)
-    ? await condensed($, e.tool_use_id, errorText, undefined, undefined)
+  // Only a routine run's: anything else is already within what Claude Code shows of a failure.
+  const shown = isRoutineRun(command)
+    ? await condensed($, e.tool_use_id, errorText, undefined, undefined, CLAUDE_CODE_CUT.test(errorText) ? cutFooter : footer)
     : undefined
   if (shown === undefined && nudge === undefined) return ran
   return { deny: withNudge(shown ?? errorText, nudge) }
@@ -152,7 +170,7 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
   const action = normalizeAction(command)
   const policy = condensePolicy(command)
 
-  if (ran.isError === true) return onError($, e, ran, loop, action, policy, signal)
+  if (ran.isError === true) return onError($, e, ran, loop, action, command, signal)
   const result = ran.result
   if (result.backgroundTaskId !== undefined) return onBackground(result, ran, isMarked, isBackgroundMarked(e.command))
   if (result.isImage === true || result.interrupted) return ran
@@ -181,7 +199,7 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
     return { result: { ...unsaved(result), stdout: pointer, stderr: '' } }
   }
 
-  const shown = mayCondense(policy, output.length)
+  const shown = mayCondense(command, output.length, exitCode)
     ? await condensed($, e.tool_use_id, output, result.persistedOutputPath, isUnknown ? undefined : exitCode)
     : undefined
   if (shown !== undefined) {

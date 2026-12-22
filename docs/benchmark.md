@@ -1,6 +1,6 @@
 # Benchmark
 
-How the numbers in the README were measured, with every run's raw result. They were measured with 1.0.0; a wider benchmark of 1.1.0 is in progress.
+How the numbers in the README were measured, with every run's raw result. They were measured with 1.0.0.
 
 ## Method
 
@@ -46,6 +46,20 @@ Three projects and three runs per arm is a small sample, and each task is a shor
 
 ## 1.2.0 against 1.1.0
 
+**This comparison shows no gain that holds up.** An earlier version of this page and the README read it as a 24.5% cut in cost. A re-analysis of the same 30 runs on 2026-12-22 withdrew that:
+
+| Runs counted | Cost ratio, 1.2.0 to 1.1.0 |
+| --- | --- |
+| All | 0.755 |
+| Run 1 of each arm left out, as in the results above | 0.910 |
+| Run 1 and pu-agents left out | 0.995 |
+
+The ratio is the geometric mean of the per-task ratios of mean cost.
+
+- In four of the five tasks 1.1.0 ran first and paid for the cold prompt cache.
+- In pu-agents, the main model chose haiku for one subagent in all three 1.2.0 runs and in no 1.1.0 run. Every such call named its model, so the plugin's router did not make that choice.
+- Claude Code's organization guard skipped the plugin's prompt hooks in all 30 runs, so neither the system-prompt section nor the listing diet was tested.
+
 Run on 2026-12-20 with Claude Code 2.1.353, main model sonnet, the installed plugin disabled, arms shuffled per rep, three reps per task and arm (30 runs, the `.tmp/eval` harness). Four tasks are the real-project tasks above; `sd-slow` is synthetic: a small Python package whose suite takes 150 s, fixed by one background subagent. Every run in both arms passed its check.
 
 | Task | 1.1.0 mean $ | 1.2.0 mean $ | Mean change | 1.1.0 median $ | 1.2.0 median $ | p |
@@ -57,6 +71,4 @@ Run on 2026-12-20 with Claude Code 2.1.353, main model sonnet, the installed plu
 | sd-slow (synthetic) | 0.189 | 0.202 | +6.5% | 0.204 | 0.235 | 0.70 |
 | **Pooled cost ratio** | | | **0.755** (95% CI 0.620–0.940) | | | |
 
-In pu-agents the subagents made 27% fewer model calls (10.0 to 7.3 per run) and cost 52% less ($0.207 to $0.100), which fits the new contract's "fewer calls" rule. The mp-fix and cy-fix means fell mostly because one 1.1.0 run was expensive; their medians barely moved.
-
-Limits: three reps per task, so no single task's change is significant; only the pooled ratio's interval excludes no change. The poll wait did not fire: in `sd-slow` both arms' subagents waited by other means (one set its own long timeout, one polled a log it wrote itself, which the plugin leaves alone). Its saving shows only in long sessions with background builds, and is to be measured there with the transcripts of real sessions.
+Limits: three reps per task, so no single task's change is significant, and the pooled interval holds the tasks fixed, which makes it too narrow. The poll wait did not fire: in `sd-slow` both arms' subagents waited by other means (one set its own long timeout, one polled a log it wrote itself, which the plugin leaves alone). Its saving shows only in long sessions with background builds, and is to be measured there with the transcripts of real sessions.

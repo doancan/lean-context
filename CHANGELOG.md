@@ -16,6 +16,18 @@ out the ones it has nothing for:
 
 ## [Unreleased]
 
+### Changed
+
+- Failures are shown whole while they fit, their titles first; a cap on errors of one shape applies only once the room runs out. A condensed output stays under 9,000 characters, so Claude Code does not cut it again.
+
+### Fixed
+
+- A runner that prints data (`python3 report.py`, `cargo tree`, `terraform plan`, `docker compose logs`), is asked for data (`pytest --collect-only`, `eslint -f json`), or shares its line with a command that may print something else (`git diff && cargo test`), is no longer trimmed on a pass unless Claude Code would cut it anyway.
+- A failed `cd web && npm test` no longer leaves the main conversation's next command in `web`.
+- A command that uses `exec`, `trap`, `exit` or an open heredoc is no longer given a status line, which could lose its status or land in a file.
+- When output Claude Code had already cut is condensed, it is no longer called the full output.
+- The README and the benchmark page no longer claim a 24.5% saving of 1.2.0 over 1.1.0, which a re-analysis did not support.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

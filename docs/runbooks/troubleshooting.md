@@ -11,7 +11,7 @@ Start with `/lean`: it says whether the plugin is on, what it did this session, 
 
 ## `/lean` says the prompt guidance or context diet was "not reached this session"
 
-On a Team or Enterprise account, an organization's policy plugin can answer the prompt events before user plugins. The system-prompt section and the listing diet then do not run; output condensing, the loop guard and agent routing still do. Nothing needs fixing on your side.
+On a Team or Enterprise account, Claude Code's organization guard skips the prompt events of user plugins (a debug log says `prompt.compose bypassed by cc-plugin-sec-default`). The system-prompt section and the listing diet then do not run, and by Claude Code's documentation neither do the compaction instructions; output condensing, the loop guard and agent routing still do. Nothing needs fixing on your side.
 
 ## The context notes never appear
 
