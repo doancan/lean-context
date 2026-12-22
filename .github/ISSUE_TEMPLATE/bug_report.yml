@@ -22,7 +22,7 @@ body:
     attributes:
       label: Claude Code version
       description: Shown by `claude --version`.
-      placeholder: "2.1.351"
+      placeholder: "2.1.355"
     validations:
       required: true
   - type: dropdown

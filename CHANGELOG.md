@@ -14,7 +14,30 @@ out the ones it has nothing for:
 - **Fixed**: bug fixes.
 - **Security**: fixes and hardening that affect what the plugin reads, writes or removes.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- The report of a subagent that holds 120k tokens or more ends with a note on what a message to it costs once its cache has expired, and advises a new agent for later follow-up.
+- The report contract names the model each kind of work needs, for agents that start agents, and asks a subagent not to end its turn while a command it needs is running.
+- The README says how to make every agent start with a smaller skill listing.
+
+### Changed
+
+- The reminder that sonnet fits well-specified implementation work also reaches a subagent that chose opus. It now names Sonnet 5.6 and Opus 5.6.
+- The read outline steps in only past 2,000 lines, where Claude Code's own Read would stop at a first page, and only when it names enough of the file. Shorter files are read as asked.
+- Checked against Claude Code 2.1.355.
+- Failures are shown whole while they fit, their titles first; a cap on errors of one shape applies only once the room runs out. A condensed output stays under 9,000 characters, so Claude Code does not cut it again.
+
+### Fixed
+
+- The loop guard no longer takes a falling number of failures in a runner's summary, or a repeated wait, for a loop.
+- A failing run whose command hides its status (`npm test; echo "exit=$?"`) is no longer condensed as tightly as a pass.
+- A runner that prints data (`python3 report.py`, `cargo tree`, `terraform plan`, `docker compose logs`), is asked for data (`pytest --collect-only`, `eslint -f json`), or shares its line with a command that may print something else (`git diff && cargo test`), is no longer trimmed on a pass unless Claude Code would cut it anyway.
+- A failed `cd web && npm test` no longer leaves the main conversation's next command in `web`.
+- A command that uses `exec`, `trap`, `exit` or an open heredoc is no longer given a status line, which could lose its status or land in a file.
+- When output Claude Code had already cut is condensed, it is no longer called the full output.
+- The README and the benchmark page no longer claim a 24.5% saving of 1.2.0 over 1.1.0, which a re-analysis did not support.
 
 ## [1.2.0] - 2026-12-20
 
@@ -70,7 +93,8 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/doancan/lean-context/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/doancan/lean-context/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/doancan/lean-context/releases/tag/v1.0.0

@@ -4,9 +4,10 @@ import type { Engine } from 'claude-code/testing'
 
 import { REPORT_CONTRACT_MARK } from '../hooks/agent-router'
 import { stillRunningNote } from '../hooks/background-wait'
+import { STORE_ENABLED } from '../hooks/config'
 import { EXIT_MARKER_SUFFIX, withBackgroundExitMarker } from '../hooks/exit-marker'
 import { PLUGIN_NAME } from '../hooks/name'
-import { exitLine, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, stdoutOf, testOutput } from './helpers'
+import { exitLine, jestFailures, LOG_DIR, SCRATCH, STATUS_LINE_HINT, STATUS_LINE_START, reasonOf, stdoutOf, testOutput } from './helpers'
 
 /** The world beneath the plugin: a store, a scratchpad, a recorded disk. */
 function world(on: On, options: { isWriteRefused?: boolean; isInfoBroken?: boolean; store?: Record<string, unknown> } = {}) {
@@ -122,6 +123,85 @@ describe('Bash output', () => {
 })
 
 describe('exit marker', () => {
+  test('data a runner printed on a pass is left whole', async ($, on) => {
+    const files = world(on)
+    const stdout = Array.from({ length: 200 }, (_, i) => `${i}\tcustomer-${i * 7}\t${i}.50\tregion-${i % 9}`).join('\n')
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    for (const command of ['python3 report.py', 'terraform plan', 'git diff && cargo test']) {
+      expect(stdoutOf(await $.tool.call({ tool: 'Bash', command }))).toBe(stdout)
+    }
+    expect(files.size).toBe(0)
+  })
+
+  test('a failing script keeps its log: whole while Claude Code would show it whole, condensed past that', async ($, on) => {
+    const files = world(on)
+    let stdout = testOutput(150, [70])
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: `${stdout}${exitLine(1)}`, stderr: '', interrupted: false } }) as never)
+    const short = await $.tool.call({ tool: 'Bash', command: 'python3 report.py' })
+    expect(reasonOf(short)).toContain(`Exit code 1\n${stdout}`)
+    stdout = testOutput(3000, [1500])
+    const long = await $.tool.call({ tool: 'Bash', command: 'python3 report.py --all' })
+    expect(reasonOf(long)).toContain('renders 1500')
+    expect([...files.values()]).toContain(stdout)
+  })
+
+  test('a data runner is condensed only past what Claude Code would show: more for a pass than for a failure', async ($, on) => {
+    const files = world(on)
+    let code = 0
+    const stdout = testOutput(500)
+    on('tool.run', { tool: 'Bash' }, () => ({ result: { stdout: code < 0 ? stdout : `${stdout}${exitLine(code)}`, stderr: '', interrupted: false } }) as never)
+    expect(stdout.length).toBeGreaterThan(10_000)
+    expect(stdout.length).toBeLessThan(30_000)
+    expect(stdoutOf(await $.tool.call({ tool: 'Bash', command: 'python3 pass.py' }))).toBe(stdout)
+    expect(files.size).toBe(0)
+    code = 1
+    expect(reasonOf(await $.tool.call({ tool: 'Bash', command: 'python3 fail.py' })).length).toBeLessThan(stdout.length)
+    expect(files.size).toBe(1)
+    code = -1
+    expect(stdoutOf(await $.tool.call({ tool: 'Bash', command: 'python3 unknown.py' })).length).toBeLessThan(stdout.length)
+    expect(files.size).toBe(2)
+  })
+
+  test('a run that prints its own status is shown as a failure would be', async ($, on) => {
+    world(on)
+    const stdout = `${jestFailures(12)}\n${testOutput(200)}\nexit=1`
+    answerBash(on, () => ({ result: { stdout, stderr: '', interrupted: false } }))
+    const shown = stdoutOf(await $.tool.call({ tool: 'Bash', command: 'npm test; echo "exit=$?"' }))
+    expect(Array.from({ length: 12 }, (_, i) => `"total": ${901 + i},`).filter(total => !shown.includes(total))).toEqual([])
+  })
+
+  test('output Claude Code already cut is never called the full output', async ($, on) => {
+    world(on)
+    const text = `Exit code 2\n${testOutput(150)}\n\n... [20012 characters truncated] ...\n\n${testOutput(150)}`
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    const ran = await $.tool.call({ tool: 'Bash', command: 'npm test || npm run test:retry' })
+    const shown = reasonOf(ran)
+    expect(shown).toContain('... [20012 characters truncated] ...')
+    expect(shown).not.toContain('Full output')
+    expect(shown).toContain('already cut')
+    expect(shown).toContain(LOG_DIR)
+  })
+
+  test('a data runner\'s failure that Claude Code already cut is passed on as it is', async ($, on) => {
+    const files = world(on)
+    const text = `Exit code 2\n${testOutput(150)}\n\n... [20012 characters truncated] ...\n\n${testOutput(150)}`
+    answerBash(on, () => ({ isError: true, result: text, text }))
+    expect(reasonOf(await $.tool.call({ tool: 'Bash', command: 'python3 report.py || exit 2' }))).toBe(text)
+    expect(files.size).toBe(0)
+  })
+
+  test('a directory change is marked in a subagent only, where it does not outlive the call', async ($, on) => {
+    world(on)
+    const commands: string[] = []
+    on('tool.run', { tool: 'Bash' }, (_, e) => {
+      commands.push(e.command)
+      return { result: { stdout: 'x', stderr: '', interrupted: false } } as never
+    })
+    await $.tool.call({ tool: 'Bash', command: 'cd app && npm test' })
+    await $.tool.call({ tool: 'Bash', command: 'cd app && npm test', agentId: 'agent-1' } as never)
+    expect(commands).toEqual(['cd app && npm test', `cd app && npm test${EXIT_MARKER_SUFFIX}`])
+  })
+
   test('a runner command is marked, and a failure past Claude Code\'s cut keeps its error status', async ($, on) => {
     world(on)
     const commands: string[] = []
@@ -288,7 +368,7 @@ describe('Agent routing', () => {
     expect(seen[1]?.model).toBe('sonnet')
   })
 
-  test('an explicit opus on implementation work runs as asked, with a reminder in the main loop only', async ($, on) => {
+  test('an explicit opus on implementation work runs as asked, with a reminder to whoever chose it', async ($, on) => {
     world(on)
     const seen: Array<Record<string, unknown>> = []
     on('tool.run', { tool: 'Agent' }, (_, e) => {
@@ -300,8 +380,57 @@ describe('Agent routing', () => {
     const review = await $.tool.call({ tool: 'Agent', description: 'Review the change', prompt: 'p', model: 'opus' } as never)
     expect(seen.map(input => input.model)).toEqual(['opus', 'opus', 'opus'])
     expect((main.context ?? []).join('\n')).toContain('Sonnet')
-    expect(nested.context).toBeUndefined()
+    expect((nested.context ?? []).join('\n')).toContain('Sonnet')
     expect(review.context).toBeUndefined()
+  })
+})
+
+describe('agent reports', () => {
+  const REPORT = { agentId: 'agent-1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'Outcome: done' }
+
+  async function delivered($: Engine, on: On, agent: Record<string, unknown> | undefined, answer: Record<string, unknown> = { text: REPORT.text, review: 'cleared' }) {
+    world(on)
+    on('agent.list', () => {
+      if (agent === undefined) throw new Error('host gone')
+      return { value: [{ id: 'agent-1', ...agent }] } as never
+    })
+    on('agent.report', () => answer as never)
+    return (await $.agent.report(REPORT as never)) as unknown as Record<string, unknown>
+  }
+  const lastRequest = { at: 0, model: 'claude-opus-5-6', cacheTtl: '5m' }
+
+  test('a large agent\'s report says what a late message to it costs', async ($, on) => {
+    const report = await delivered($, on, { tokenCount: 187_400, lastRequest })
+    expect(String(report.text).startsWith('Outcome: done\n')).toBe(true)
+    expect(report.text).toContain('187k tokens')
+    expect(report.review).toBe('cleared')
+  })
+
+  test('a small agent\'s is left as it is', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 119_000, lastRequest })).text).toBe('Outcome: done')
+  })
+
+  test('an agent cached for an hour gets no note', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 187_400, lastRequest: { ...lastRequest, cacheTtl: '1h' } })).text).toBe('Outcome: done')
+  })
+
+  test('a report another plugin took stays taken', async ($, on) => {
+    expect(await delivered($, on, { tokenCount: 187_400, lastRequest }, { consumed: 'kept' })).toEqual({ consumed: 'kept' })
+  })
+
+  test('nothing is added while the plugin is off', async ($, on) => {
+    mock.store(on, { [STORE_ENABLED]: false })
+    on('agent.list', () => ({ value: [{ id: 'agent-1', tokenCount: 187_400, lastRequest }] }) as never)
+    on('agent.report', () => ({ text: REPORT.text }) as never)
+    expect(await $.agent.report(REPORT as never)).toEqual({ text: REPORT.text } as never)
+  })
+
+  test('a report that is empty stays empty, so the caller is told of the stop alone', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 187_400, lastRequest }, { text: '' })).text).toBe('')
+  })
+
+  test('a failed lookup leaves the report whole', async ($, on) => {
+    expect((await delivered($, on, undefined)).text).toBe('Outcome: done')
   })
 })
 
@@ -459,19 +588,38 @@ describe('repeat guard', () => {
 describe('read outline', () => {
   test('a whole read of a long source file shows its head and an outline', async ($, on) => {
     world(on)
-    const source = Array.from({ length: 900 }, (_, i) => (i % 100 === 0 ? `export function f${i}() {` : `  const v${i} = ${i} // padding padding`)).join('\n')
+    const source = Array.from({ length: 2400 }, (_, i) => (i % 100 === 0 ? `export function f${i}() {` : `  const v${i} = ${i} // padding padding`)).join('\n')
     on('fs.stat', () => ({ value: { kind: 'file', size: source.length } }) as never)
     on('fs.read', () => ({ value: source }) as never)
     const reads: Array<Record<string, unknown>> = []
     on('tool.run', { tool: 'Read' }, (_, e) => {
       reads.push(e as unknown as Record<string, unknown>)
-      return { result: { type: 'text', file: { filePath: '/big.ts', content: 'head', numLines: 250, startLine: 1, totalLines: 900 } } } as never
+      return { result: { type: 'text', file: { filePath: '/big.ts', content: 'head', numLines: 250, startLine: 1, totalLines: 2400 } } } as never
     })
     const ran = await $.tool.call({ tool: 'Read', file_path: '/big.ts' })
     expect(reads[0]?.limit).toBe(250)
     expect((ran.context ?? []).join('\n')).toContain('801  export function f800() {')
     await $.tool.call({ tool: 'Read', file_path: '/big.ts', offset: 300, limit: 50 })
     expect(reads[1]?.limit).toBe(50)
+  })
+
+  test('a file Read shows whole, and one whose outline would name little, are read as asked', async ($, on) => {
+    world(on)
+    const sources: Record<string, string> = {
+      '/mid.ts': `${Array.from({ length: 2000 }, (_, i) => `export function f${i}() { return ${i} }`).join('\n')}\n`,
+      '/arrows.ts': Array.from({ length: 2400 }, (_, i) => (i % 20 === 0 ? `const f${i} = () => {` : `  use(${i}) // padding padding`)).join('\n'),
+    }
+    const sourceOf = (e: unknown) => sources[(e as { path: string }).path] ?? ''
+    on('fs.stat', (_, e) => ({ value: { kind: 'file', size: sourceOf(e).length } }) as never)
+    on('fs.read', (_, e) => ({ value: sourceOf(e) }) as never)
+    const limits: unknown[] = []
+    on('tool.run', { tool: 'Read' }, (_, e) => {
+      limits.push(e.limit)
+      return { result: { type: 'text', file: { filePath: '/x', content: 'x', numLines: 1, startLine: 1, totalLines: 1 } } } as never
+    })
+    await $.tool.call({ tool: 'Read', file_path: '/mid.ts' })
+    await $.tool.call({ tool: 'Read', file_path: '/arrows.ts' })
+    expect(limits).toEqual([undefined, undefined])
   })
 })
 

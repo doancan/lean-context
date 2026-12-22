@@ -48,7 +48,8 @@ Finish with one report, the only thing your caller reads:
 - Open issues and anything you could not verify, stated plainly.
 Keep it under 300 words unless the task asks for more. Hold the project's quality bar: no shortcuts, no placeholder code.
 If the same action fails the same way twice, change approach instead of retrying.
-Every tool call re-reads your whole context, so make fewer of them: put independent read-only commands in one Bash call or one message of parallel calls. To wait for a background command, sleep 60 to 110 s before reading its output, not many short polls; a sleep past the Bash timeout (120 s unless set) moves to the background itself.`
+Every tool call re-reads your whole context, so make fewer of them: put independent read-only commands in one Bash call or one message of parallel calls. To wait for a background command, sleep 60 to 110 s before reading its output, not many short polls; a sleep past the Bash timeout (120 s unless set) moves to the background itself. Do not end your turn while a command whose result you need is still running, unless it needs more than half an hour: being woken after five minutes writes your whole context again.
+If you start agents of your own, name each one's model: sonnet for well-specified implementation and fixes, haiku for lookups, opus for design, review, security and hard debugging.`
 
 export function routeAgent(request: AgentRequest): AgentRoute {
   const prompt = request.prompt.includes(REPORT_CONTRACT_MARK)
@@ -70,10 +71,10 @@ function chooseModel(request: AgentRequest): AgentModel | undefined {
   return undefined
 }
 
-// Sonnet 5.5's price per token, input, output and cache alike, is half of Opus 5.5's.
+// Sonnet 5.6's price per token, input, output and cache alike, is half of Opus 5.6's (5.5 likewise).
 const MODEL_REMINDER =
   `${PLUGIN_NAME}: this subagent runs on opus for well-specified implementation work. ` +
-  'Sonnet costs less per token (Sonnet 5.5 half of Opus 5.5) and fits such work; keep opus for design, review, security and hard debugging. ' +
+  'Sonnet costs less per token (Sonnet 5.6 half of Opus 5.6) and fits such work; keep opus for design, review, security and hard debugging. ' +
   'The choice stands as made.'
 
 /** A reminder for an explicit opus on implementation work an untyped agent does; undefined otherwise. */

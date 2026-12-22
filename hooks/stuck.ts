@@ -8,6 +8,24 @@ import { PLUGIN_NAME } from './name'
 
 const REPEAT_THRESHOLD = 3
 const HISTORY_LIMIT = 12
+// A command that waits before it looks (`sleep 60; grep -q done log`) is meant to be repeated.
+const WAITS_FIRST = /^sleep \d/
+// How many failed, in the forms runners' summaries take. Any other number beside
+// a failure (a time, a pid, `attempt 3 failed`) changes with each try of a loop.
+const FAILURE_COUNT = new RegExp(
+  [
+    String.raw`^\s*Tests:?\s.*?\b(\d+) failed\b`, // jest, vitest
+    String.raw`^[\s=]*(\d+) (?:failed|failing|fail|failures?|errors?)(?=\s*$|,| in | \()`, // pytest, mocha, bun
+    String.raw`\b\d+ [a-z]+(?: [a-z]+)?[,;] (\d+) (?:failed|failures?|errors?)\b`, // cargo, rspec, gradle, pytest
+    String.raw`\b(?:found|problems? \(|due to|with) ?(\d+) (?:previous )?(?:failures?|errors?)\b`, // mypy, eslint, rustc, XCTest
+    String.raw`\bFAILED \((?:failures|errors)=(\d+)`, // unittest
+    String.raw`\bFailures: (\d+)`, // PHPUnit
+  ].join('|'),
+  'i',
+)
+const MAX_COUNTS = 3
+// Enough of a line to tell failures apart; a longer one (a minified file, a blob) is not worth the time.
+const MAX_LINE_CHARS = 500
 
 export type Attempt = {
   /** What was tried: a normalized command, or `Edit <path>`. */
@@ -29,7 +47,7 @@ export type StuckVerdict = {
 export function recordAttempt(tracker: StuckTracker, attempt: Attempt): StuckVerdict {
   const history = [...tracker.history, attempt].slice(-HISTORY_LIMIT)
   const next: StuckTracker = { history }
-  if (attempt.failure.length === 0) return { tracker: next }
+  if (attempt.failure.length === 0 || WAITS_FIRST.test(attempt.action)) return { tracker: next }
 
   const repeats = countTrailingRepeats(history)
   // Nudge at the threshold and every further threshold, not on each retry.
@@ -62,16 +80,26 @@ export function normalizeAction(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** A failure signature that ignores timings, addresses and counters. */
+/**
+ * A failure signature that ignores timings, addresses and counters, but not how
+ * many tests or checks failed: fewer of them is progress, not a loop.
+ */
 export function failureSignature(errorText: string): string {
-  return errorText
+  const failureLines = errorText
     .split('\n')
     .filter(line => /error|fail|exception|panic|not found|denied|cannot/i.test(line))
+    .map(line => line.slice(0, MAX_LINE_CHARS))
+  const signature = failureLines
     .slice(0, 5)
     .join('\n')
     .replace(/\b0x[0-9a-f]+\b/gi, '#')
     .replace(/\d+(\.\d+)?\s?(ms|s|sec|seconds)\b/g, '#')
     .replace(/\d+/g, '#')
     .slice(0, 400)
-    || errorText.slice(0, 200)
+  if (signature.length === 0) return errorText.slice(0, 200)
+  const counts = failureLines
+    .map(line => FAILURE_COUNT.exec(line)?.slice(1).find(count => count !== undefined))
+    .filter(count => count !== undefined)
+    .slice(-MAX_COUNTS)
+  return counts.length === 0 ? signature : `${signature} [${counts.join(',')}]`
 }

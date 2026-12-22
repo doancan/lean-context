@@ -1,6 +1,6 @@
-// Claude Code shows a failed command's output cut to its first ~10,000
-// characters and keeps no full copy, so a failure past that point (and the
-// runner's summary) never reaches the model. A runner command therefore gets
+// Claude Code shows a failed command's output as a head and tail of ~10,000
+// characters taken from its first ~30,000, and keeps no full copy, so the end
+// of a longer one (the runner's summary) never reaches the model. A runner command therefore gets
 // a read-only `echo` of its exit status appended: the output then travels the
 // success path, whose full text Claude Code keeps on disk, and the plugin
 // restores the failure from the marker. A missing marker on a marked command
@@ -17,13 +17,50 @@ export const EXIT_MARKER_SUFFIX = `\necho "[${MARKER_LABEL} $?]"`
 export const BACKGROUND_MARKED_NOTE =
   `${PLUGIN_NAME}: this command now runs in the background with "echo \\"[${MARKER_LABEL} $?]\\"" appended, so its task reports exit 0 whatever happened. Its real exit status is the number in the "[${MARKER_LABEL} N]" line at the end of its output: read that line before treating the run as passed.`
 
-/** Whether a command may carry the marker: not one sent to the background. */
+// Where a command starts: the line's start, or after a separator, a bracket, a
+// shell keyword, a word that runs the next one, or a variable set for it.
+const COMMAND_START =
+  String.raw`(?:^|[\n;&|(){}]|\b(?:then|do|else|if|while|until|time|builtin|command)\s|(?:^|[\s;&|(])(?:!|\w+=[^\s;&|(]*)\s)[ \t]*`
+// These replace the shell, change where it prints, run after our line or end
+// the shell before it: the status would be lost, or the line land elsewhere.
+const SHELL_CONTROL = new RegExp(String.raw`${COMMAND_START}(?:exec|trap|exit)\b`)
+const DIRECTORY_CHANGE = new RegExp(String.raw`${COMMAND_START}(?:cd|pushd|popd)\b`)
+
+/** Whether a command may carry the marker: not one sent to the background, nor one that controls its own shell. */
 export function canMarkExit(command: string, isBackground: boolean): boolean {
-  return !isBackground && endsCleanly(command)
+  return !isBackground && endsCleanly(command) && !SHELL_CONTROL.test(command)
+}
+
+/**
+ * Whether the command may leave the shell in another directory. Claude Code
+ * carries that to the main conversation's next call only when the command
+ * succeeded, and a marked command always does: a failed `cd web && npm test`
+ * would leave the next call in `web`.
+ */
+export function changesDirectory(command: string): boolean {
+  return DIRECTORY_CHANGE.test(command)
+}
+
+// The end word may be bare, escaped (`<<\EOF`) or quoted, and a quoted one may hold any character.
+const HEREDOC_START = /(?<!<)<<(-?)[ \t]*(?:\\?([A-Za-z_][\w.-]*)|'([^'\n]+)'|"([^"\n]+)")/g
+
+/** Whether a heredoc is still open at the end: a line added after it would become its text. */
+function hasOpenHeredoc(command: string): boolean {
+  const open: { readonly end: string; readonly isIndented: boolean }[] = []
+  for (const line of command.split('\n')) {
+    const next = open[0]
+    if (next === undefined) {
+      for (const [, dash, bare, single, double] of line.matchAll(HEREDOC_START)) {
+        open.push({ end: bare ?? single ?? double ?? '', isIndented: dash === '-' })
+      }
+    } else if ((next.isIndented ? line.replace(/^\t+/, '') : line) === next.end) open.shift()
+  }
+  return open.length > 0
 }
 
 /** Whether a line may follow the command: one ending in these would join it, or detach from it. */
 export function endsCleanly(command: string): boolean {
+  if (hasOpenHeredoc(command)) return false
   const trimmed = command.trimEnd()
   // A trailing `&` backgrounds it; a trailing `\`, `|`, `&&` or `||` would join our line to the command.
   return !/(?:^|[^&])&$/.test(trimmed) && !/(?:\\|\||&&)$/.test(trimmed)

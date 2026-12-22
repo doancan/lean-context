@@ -6,6 +6,7 @@ import type { EngineInterface, Register, ToolCallInput, ToolCallResult } from 'c
 import { modelReminder, routeAgent } from './agent-router'
 import { BACKGROUND_WAIT_TIMEOUT_MS, parsePoll, waitingPoll } from './background-wait'
 import { shapeBashRun } from './bash-pipeline'
+import { coldAgentNote } from './cold-agent'
 import { registerStatusBar } from './status-bar'
 import { condensePolicy } from './command-policy'
 import {
@@ -23,13 +24,14 @@ import {
   compactSuperpowers,
   RARELY_USED_TOOLS,
 } from './context-diet'
-import { canMarkExit, endsCleanly, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from './exit-marker'
+import { canMarkExit, changesDirectory, endsCleanly, withBackgroundExitMarker, withExitMarker, withoutExitMarker } from './exit-marker'
 import { COMPACT_INSTRUCTIONS, GUIDANCE_SECTION, GUIDANCE_SECTION_ID } from './guidance'
 import { EMPTY_LEDGER, formatReport, mergeLedgers } from './ledger'
 import { PLUGIN_NAME } from './name'
 import { formatReach } from './reach'
 import {
   isOutlineable,
+  isOutlineUseful,
   MAX_OUTLINE_READ_BYTES,
   OUTLINE_HEAD_LINES,
   OUTLINE_MIN_BYTES,
@@ -95,8 +97,20 @@ async function outlineFor($: EngineInterface, path: string): Promise<string | un
   const { size } = await $.fs.stat(path)
   if (size < OUTLINE_MIN_BYTES || size > MAX_OUTLINE_READ_BYTES) return undefined
   const text = await $.fs.read(path)
-  const totalLines = text.split('\n').length
-  return totalLines > OUTLINE_MIN_LINES ? outlineNote(path, totalLines, outline(text, path)) : undefined
+  const totalLines = text.replace(/\n$/, '').split('\n').length
+  if (totalLines <= OUTLINE_MIN_LINES) return undefined
+  const found = outline(text, path)
+  return isOutlineUseful(found.count, totalLines) ? outlineNote(path, totalLines, found.text) : undefined
+}
+
+/** The note on a finished agent's context; none when the host cannot tell its size, so the report always arrives. */
+async function coldNoteFor($: EngineInterface, agentId: string): Promise<string | undefined> {
+  try {
+    return coldAgentNote((await $.agent.list()).find(agent => agent.id === agentId))
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: the size of a finished agent was not available: ${String(error)}`)
+    return undefined
+  }
 }
 
 async function runCommand($: EngineInterface, args: string): Promise<{ text: string; isTextDisplayOnly?: true }> {
@@ -146,6 +160,8 @@ function plannedBash(e: BashCall): { readonly call: BashCall; readonly isPollWai
     return { call: endsCleanly(e.command) ? { ...e, command: withBackgroundExitMarker(e.command) } : e, isPollWait: false }
   }
   if (condensePolicy(e.command) !== 'runner' || !canMarkExit(e.command, false)) return { call: e, isPollWait: false }
+  // A subagent's directory change ends with its call, so only the main loop's is left unmarked.
+  if (e.agentId === undefined && changesDirectory(e.command)) return { call: e, isPollWait: false }
   const isSubagentDefault = e.agentId !== undefined && e.timeout === undefined
   const marked = { ...e, command: withExitMarker(e.command) }
   return { call: isSubagentDefault ? { ...marked, timeout: SUBAGENT_RUNNER_TIMEOUT_MS } : marked, isPollWait: false }
@@ -257,10 +273,17 @@ export const register: Register = on => {
     const route = routeAgent(request)
     if (route.model !== undefined) await note($, current => ({ ...current, routedAgents: current.routedAgents + 1 }))
     const ran = await next({ ...e, prompt: route.prompt, ...(route.model === undefined ? {} : { model: route.model }) })
-    // Only the main loop chooses models for the session's work; a nested spawn's caller is a subagent.
-    const reminder = e.agentId === undefined ? modelReminder(request) : undefined
+    // To a subagent too: most of a session's spending is agents that agents started.
+    const reminder = modelReminder(request)
     if (reminder === undefined || ran.deny !== undefined) return ran
     return { ...ran, context: [...(ran.context ?? []), reminder] }
+  })
+
+  on('agent.report', async ($, e, next) => {
+    const reported = await next(e)
+    if (reported.consumed !== undefined || reported.text.length === 0 || !(await isEnabled($))) return reported
+    const coldNote = await coldNoteFor($, e.agentId)
+    return coldNote === undefined ? reported : { ...reported, text: `${reported.text}\n\n${coldNote}` }
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {

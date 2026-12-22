@@ -17,7 +17,7 @@ register.ts            wiring: which event runs which code, and the glue around 
   │
   └─ pure core         no $, no I/O, no clock: text in, text or a decision out
         condense, command-policy, exit-marker, background-wait, repeat-guard, read-outline,
-        stuck, agent-router, context-guard, context-diet, guidance,
+        stuck, agent-router, cold-agent, context-guard, context-diet, guidance,
         ledger, usage-report, reach
 ```
 
@@ -36,6 +36,7 @@ register.ts            wiring: which event runs which code, and the glue around 
 | `read-outline.ts` | The outline of a long file |
 | `stuck.ts` | The loop tracker |
 | `agent-router.ts` | Model routing, the report contract and the reminder for an explicit opus on implementation work |
+| `cold-agent.ts` | The note on a large finished agent's report |
 | `background-wait.ts` | Recognises a subagent's poll of a marked background task and turns it into one wait for the task's status line |
 | `context-guard.ts` | The context fill notes |
 | `context-diet.ts` | The listing and tool-schema diet |
