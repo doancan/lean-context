@@ -161,7 +161,7 @@ describe('command policy', () => {
 describe('a status the command reports itself', () => {
   test('is told from one the shell reports', () => {
     expect(['npm test; echo "exit=$?"', 'make test\necho EXIT=$?', 'npm test || true', 'npm test; echo "s=${?}"', 'npm test; echo done'].filter(command => !hidesStatus(command))).toEqual([])
-    expect(['npm test', 'npm test && echo done', 'echo "$?"; npm test', 'npm ci && npm test', 'npm test; exit $?', 'echo done'].filter(hidesStatus)).toEqual([])
+    expect(['npm test', 'npm test && echo done', 'echo "$?"; npm test', 'npm ci && npm test', 'npm test; exit $?', 'npm test && echo done;', 'echo done'].filter(hidesStatus)).toEqual([])
   })
 })
 
@@ -287,6 +287,11 @@ describe('loop signature', () => {
       n => `error: 'x' is wrong\n ${n} fail\n 12 pass`,
       n => `FAIL src/a.test.ts\n Test Files  1 failed (1)\n      Tests  ${n} failed | 3 passed (20)`,
       n => `Tests:       1 skipped, ${n} failed, 20 total`,
+      n => `  12 passing (3s)\n  ${n} failing\n\n  1) cart fails`,
+      n => `Failure/Error: x\n40 examples, ${n} failures`,
+      n => `40 tests completed, ${n} failed`,
+      n => `ERROR tests/a.py\n=== 2 passed, ${n} errors in 0.5s ===`,
+      n => `There were failures:\nTests: 40, Assertions: 90, Failures: ${n}.`,
       n => `error: could not compile \`app\` due to ${n} previous errors`,
       n => `ERROR: test_a\nFAILED (failures=${n}, errors=1)`,
       n => `Executed 40 tests, with ${n} failures (0 unexpected) in 0.5 seconds`,
@@ -301,7 +306,7 @@ describe('loop signature', () => {
   test('a number that only counts tries does not hide a loop', () => {
     const tries: ((n: number) => string)[] = [
       n => `Error: attempt ${n} failed`, n => `2026-01-01 12:00:0${n} ERROR db failed`, n => `12:00:0${n} failed to connect`,
-      n => `pid=12${n} failed`, n => `worker:12${n} error`,
+      n => `pid=12${n} failed`, n => `worker:12${n} error`, n => `410${n} ERROR db`,
     ]
     for (const line of tries) expect(failureSignature(line(3))).toBe(failureSignature(line(4)))
   })

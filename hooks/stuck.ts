@@ -12,8 +12,17 @@ const HISTORY_LIMIT = 12
 const WAITS_FIRST = /^sleep \d/
 // How many failed, in the forms runners' summaries take. Any other number beside
 // a failure (a time, a pid, `attempt 3 failed`) changes with each try of a loop.
-const FAILURE_COUNT =
-  /^\s*Tests:?\s.*?\b(\d+) failed\b|(?:^[\s=]*|\bpassed; |\bfound |\bproblems? \(|\bdue to |\bwith )(\d{1,6}) (?:previous )?(?:failed|failures?|fail|errors?)\b|\bFAILED \((?:failures|errors)=(\d+)/i
+const FAILURE_COUNT = new RegExp(
+  [
+    String.raw`^\s*Tests:?\s.*?\b(\d+) failed\b`, // jest, vitest
+    String.raw`^[\s=]*(\d+) (?:failed|failing|fail|failures?|errors?)(?=\s*$|,| in | \()`, // pytest, mocha, bun
+    String.raw`\b\d+ [a-z]+(?: [a-z]+)?[,;] (\d+) (?:failed|failures?|errors?)\b`, // cargo, rspec, gradle, pytest
+    String.raw`\b(?:found|problems? \(|due to|with) ?(\d+) (?:previous )?(?:failures?|errors?)\b`, // mypy, eslint, rustc, XCTest
+    String.raw`\bFAILED \((?:failures|errors)=(\d+)`, // unittest
+    String.raw`\bFailures: (\d+)`, // PHPUnit
+  ].join('|'),
+  'i',
+)
 const MAX_COUNTS = 3
 // Enough of a line to tell failures apart; a longer one (a minified file, a blob) is not worth the time.
 const MAX_LINE_CHARS = 500

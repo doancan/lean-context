@@ -160,7 +160,7 @@ export function hidesStatus(command: string): boolean {
   const commands = commandsOf(command)
   const last = commands.at(-1) ?? ''
   if (commands.length < 2 || !reportsStatusOnly(last) || lastStageWords(last)[0] === 'exit') return false
-  return !command.trimEnd().endsWith(`&&${last.trimEnd()}`)
+  return !command.replace(/[\s;]+$/, '').endsWith(`&&${last.trimEnd()}`)
 }
 
 export function condensePolicy(command: string): CondensePolicy {
