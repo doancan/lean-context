@@ -359,7 +359,7 @@ describe('Agent routing', () => {
     expect(seen[1]?.model).toBe('sonnet')
   })
 
-  test('an explicit opus on implementation work runs as asked, with a reminder in the main loop only', async ($, on) => {
+  test('an explicit opus on implementation work runs as asked, with a reminder to whoever chose it', async ($, on) => {
     world(on)
     const seen: Array<Record<string, unknown>> = []
     on('tool.run', { tool: 'Agent' }, (_, e) => {
@@ -371,8 +371,46 @@ describe('Agent routing', () => {
     const review = await $.tool.call({ tool: 'Agent', description: 'Review the change', prompt: 'p', model: 'opus' } as never)
     expect(seen.map(input => input.model)).toEqual(['opus', 'opus', 'opus'])
     expect((main.context ?? []).join('\n')).toContain('Sonnet')
-    expect(nested.context).toBeUndefined()
+    expect((nested.context ?? []).join('\n')).toContain('Sonnet')
     expect(review.context).toBeUndefined()
+  })
+})
+
+describe('agent reports', () => {
+  const REPORT = { agentId: 'agent-1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'Outcome: done' }
+
+  async function delivered($: Engine, on: On, agent: Record<string, unknown> | undefined, answer: Record<string, unknown> = { text: REPORT.text, review: 'cleared' }) {
+    world(on)
+    on('agent.list', () => {
+      if (agent === undefined) throw new Error('host gone')
+      return { value: [{ id: 'agent-1', ...agent }] } as never
+    })
+    on('agent.report', () => answer as never)
+    return (await $.agent.report(REPORT as never)) as unknown as Record<string, unknown>
+  }
+  const lastRequest = { at: 0, model: 'claude-opus-5-6', cacheTtl: '5m' }
+
+  test('a large agent\'s report says what a late message to it costs', async ($, on) => {
+    const report = await delivered($, on, { tokenCount: 187_400, lastRequest })
+    expect(String(report.text).startsWith('Outcome: done\n')).toBe(true)
+    expect(report.text).toContain('187k tokens')
+    expect(report.review).toBe('cleared')
+  })
+
+  test('a small agent\'s is left as it is', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 60_000, lastRequest })).text).toBe('Outcome: done')
+  })
+
+  test('an agent cached for an hour gets no note', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 187_400, lastRequest: { ...lastRequest, cacheTtl: '1h' } })).text).toBe('Outcome: done')
+  })
+
+  test('a report another plugin took stays taken', async ($, on) => {
+    expect(await delivered($, on, { tokenCount: 187_400, lastRequest }, { consumed: 'kept' })).toEqual({ consumed: 'kept' })
+  })
+
+  test('a failed lookup leaves the report whole', async ($, on) => {
+    expect((await delivered($, on, undefined)).text).toBe('Outcome: done')
   })
 })
 
@@ -530,19 +568,38 @@ describe('repeat guard', () => {
 describe('read outline', () => {
   test('a whole read of a long source file shows its head and an outline', async ($, on) => {
     world(on)
-    const source = Array.from({ length: 900 }, (_, i) => (i % 100 === 0 ? `export function f${i}() {` : `  const v${i} = ${i} // padding padding`)).join('\n')
+    const source = Array.from({ length: 2400 }, (_, i) => (i % 100 === 0 ? `export function f${i}() {` : `  const v${i} = ${i} // padding padding`)).join('\n')
     on('fs.stat', () => ({ value: { kind: 'file', size: source.length } }) as never)
     on('fs.read', () => ({ value: source }) as never)
     const reads: Array<Record<string, unknown>> = []
     on('tool.run', { tool: 'Read' }, (_, e) => {
       reads.push(e as unknown as Record<string, unknown>)
-      return { result: { type: 'text', file: { filePath: '/big.ts', content: 'head', numLines: 250, startLine: 1, totalLines: 900 } } } as never
+      return { result: { type: 'text', file: { filePath: '/big.ts', content: 'head', numLines: 250, startLine: 1, totalLines: 2400 } } } as never
     })
     const ran = await $.tool.call({ tool: 'Read', file_path: '/big.ts' })
     expect(reads[0]?.limit).toBe(250)
     expect((ran.context ?? []).join('\n')).toContain('801  export function f800() {')
     await $.tool.call({ tool: 'Read', file_path: '/big.ts', offset: 300, limit: 50 })
     expect(reads[1]?.limit).toBe(50)
+  })
+
+  test('a file Read shows whole, and one whose outline would name little, are read as asked', async ($, on) => {
+    world(on)
+    const sources: Record<string, string> = {
+      '/mid.ts': Array.from({ length: 1200 }, (_, i) => `export function f${i}() { return ${i} }`).join('\n'),
+      '/arrows.ts': Array.from({ length: 2400 }, (_, i) => (i % 20 === 0 ? `const f${i} = () => {` : `  use(${i}) // padding padding`)).join('\n'),
+    }
+    const sourceOf = (e: unknown) => sources[(e as { path: string }).path] ?? ''
+    on('fs.stat', (_, e) => ({ value: { kind: 'file', size: sourceOf(e).length } }) as never)
+    on('fs.read', (_, e) => ({ value: sourceOf(e) }) as never)
+    const limits: unknown[] = []
+    on('tool.run', { tool: 'Read' }, (_, e) => {
+      limits.push(e.limit)
+      return { result: { type: 'text', file: { filePath: '/x', content: 'x', numLines: 1, startLine: 1, totalLines: 1 } } } as never
+    })
+    await $.tool.call({ tool: 'Read', file_path: '/mid.ts' })
+    await $.tool.call({ tool: 'Read', file_path: '/arrows.ts' })
+    expect(limits).toEqual([undefined, undefined])
   })
 })
 

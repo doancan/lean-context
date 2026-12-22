@@ -185,6 +185,11 @@ describe('routine runs', () => {
 })
 
 describe('agent router', () => {
+  test('the report contract tells a subagent which model its own agents need', () => {
+    const { prompt } = routeAgent({ prompt: 'p', description: 'Implement parser' })
+    expect(prompt).toContain('sonnet for well-specified implementation')
+  })
+
   test('the report contract is added once', () => {
     const once = routeAgent({ prompt: 'p', description: 'Implement parser' })
     const twice = routeAgent({ prompt: once.prompt, description: 'Implement parser' })
@@ -263,6 +268,33 @@ describe('loop signature', () => {
   test('timings and counters do not make a repeat look new', () => {
     expect(failureSignature('Error: timeout after 312 ms at 0x7ffe'))
       .toBe(failureSignature('Error: timeout after 5120 ms at 0x1a2b'))
+  })
+
+  test('fewer failing tests are progress, not the same failure', () => {
+    const summaries: ((count: number) => string)[] = [
+      n => `FAIL src/a.test.ts\nTests:       ${n} failed, 10 passed, ${n + 10} total\nTime: ${n} s`,
+      n => `test result: FAILED. 3 passed; ${n} failed; 0 ignored`,
+      n => `FAILED tests/a.py::test_b\n=== ${n} failed, 10 passed in 1.${n}s ===`,
+      n => `a.py:3: error: bad\nFound ${n} errors in 2 files`,
+      n => `error: 'x' is wrong\n ${n} fail\n 12 pass`,
+    ]
+    for (const summary of summaries) {
+      expect(failureSignature(summary(17))).not.toBe(failureSignature(summary(9)))
+      expect(failureSignature(summary(9))).toBe(failureSignature(summary(9)))
+    }
+  })
+
+  test('a number that only counts tries does not hide a loop', () => {
+    expect(failureSignature('Error: attempt 3 failed')).toBe(failureSignature('Error: attempt 4 failed'))
+  })
+
+  test('waiting for something is not a loop', () => {
+    let tracker = EMPTY_TRACKER
+    for (let i = 0; i < 6; i++) {
+      const verdict = recordAttempt(tracker, { action: 'sleep 60; grep -q done build.log', failure: 'failed' })
+      tracker = verdict.tracker
+      expect(verdict.nudge).toBeUndefined()
+    }
   })
 
   test('the nudge comes again at the sixth repeat, not every time', () => {
@@ -389,12 +421,12 @@ describe('repeat guard', () => {
 describe('read outline', () => {
   test('declarations are listed with line numbers; markdown gets headings', () => {
     const code = ['import x', 'export function alpha() {}', '  const y = 1', 'class Beta {', '  private async gamma() {}', 'pub fn delta() {}'].join('\n')
-    const out = outline(code, 'a.ts')
+    const { text: out } = outline(code, 'a.ts')
     expect(out).toContain('2  export function alpha() {}')
     expect(out).toContain('4  class Beta {')
     expect(out).toContain('6  pub fn delta() {}')
     expect(out).not.toContain('const y')
-    expect(outline('# Title\ntext\n## Part', 'doc.md')).toContain('3  ## Part')
+    expect(outline('# Title\ntext\n## Part', 'doc.md').text).toContain('3  ## Part')
     expect(isOutlineable('data.json')).toBe(false)
     expect(isOutlineable('src/app.swift')).toBe(true)
   })

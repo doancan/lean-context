@@ -8,6 +8,11 @@ import { PLUGIN_NAME } from './name'
 
 const REPEAT_THRESHOLD = 3
 const HISTORY_LIMIT = 12
+// A command that waits before it looks (`sleep 60; grep -q done log`) is meant to be repeated.
+const WAITS_FIRST = /^sleep \d/
+// How many failed, as a runner's summary says it; `attempt 3 failed` counts tries and is not one.
+const FAILURE_COUNT = /(?:^|[,;:(|=]|\bfound)\s*(\d+) (?:tests? )?(?:failed|failing|failures?|fail|errors?)\b/gi
+const MAX_COUNTS = 3
 
 export type Attempt = {
   /** What was tried: a normalized command, or `Edit <path>`. */
@@ -29,7 +34,7 @@ export type StuckVerdict = {
 export function recordAttempt(tracker: StuckTracker, attempt: Attempt): StuckVerdict {
   const history = [...tracker.history, attempt].slice(-HISTORY_LIMIT)
   const next: StuckTracker = { history }
-  if (attempt.failure.length === 0) return { tracker: next }
+  if (attempt.failure.length === 0 || WAITS_FIRST.test(attempt.action)) return { tracker: next }
 
   const repeats = countTrailingRepeats(history)
   // Nudge at the threshold and every further threshold, not on each retry.
@@ -62,16 +67,20 @@ export function normalizeAction(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** A failure signature that ignores timings, addresses and counters. */
+/**
+ * A failure signature that ignores timings, addresses and counters, but not how
+ * many tests or checks failed: fewer of them is progress, not a loop.
+ */
 export function failureSignature(errorText: string): string {
-  return errorText
-    .split('\n')
-    .filter(line => /error|fail|exception|panic|not found|denied|cannot/i.test(line))
+  const failureLines = errorText.split('\n').filter(line => /error|fail|exception|panic|not found|denied|cannot/i.test(line))
+  const signature = failureLines
     .slice(0, 5)
     .join('\n')
     .replace(/\b0x[0-9a-f]+\b/gi, '#')
     .replace(/\d+(\.\d+)?\s?(ms|s|sec|seconds)\b/g, '#')
     .replace(/\d+/g, '#')
     .slice(0, 400)
-    || errorText.slice(0, 200)
+  if (signature.length === 0) return errorText.slice(0, 200)
+  const counts = failureLines.flatMap(line => [...line.matchAll(FAILURE_COUNT)].map(match => match[1])).slice(-MAX_COUNTS)
+  return counts.length === 0 ? signature : `${signature} [${counts.join(',')}]`
 }
