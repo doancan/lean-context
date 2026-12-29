@@ -44,6 +44,8 @@ export const MAX_KEPT_LOGS = 200
 // engine cuts a background subagent's commands to 180 s; a foreground subagent
 // gets the whole 240 s. Both stay inside the prompt cache's five-minute lifetime.
 export const SUBAGENT_RUNNER_TIMEOUT_MS = 240_000
+// Finished agents remembered with their size; the oldest is forgotten past this.
+export const MAX_FINISHED_AGENTS = 256
 // Background tasks remembered as marked; the oldest is forgotten past this.
 export const MAX_MARKED_TASKS = 256
 // Tries of a conditional write of the shared lifetime tally before giving up.

@@ -34,6 +34,17 @@ const LOOKUP_WORK =
 const BUILD_WORK =
   /\b(implement|write (?:the )?tests?|add (?:a |the )?tests?|fix\b|apply (?:the|these)|wire up|rename)\b|\buygula\b|test yaz|düzelt/i
 
+// Judgment the caller names by its subject; read only for the reminder, never to pick a model.
+const OPEN_WORK = /\b(why|hunt|investigat\w*|research|triage|explor\w*|prototype|panel|root[- ]cause)\b/i
+
+// What the task text of building work asks for, when its description names only the subject.
+// An order starts its sentence or follows "and" or "then"; "how they implement" and "the open PR 12" are none.
+const ORDER_START = String.raw`(?:^|[.:;,!?)\n]\s*|\n\s*[-*]\s+|\b(?:and|then|please|must|should)\s+)`
+const BUILD_ORDER = new RegExp(
+  String.raw`\b(?:red first|tests? first)\b|${ORDER_START}(?:implement|write the tests?|open (?:a |the |its |one )?(?:draft )?(?:PR|pull request)(?!\s+#?\d))\b`,
+  'i',
+)
+
 // Agent types with no model of their own, which follow the caller's choice.
 const UNTYPED_AGENTS = new Set(['', 'general-purpose', 'claude'])
 
@@ -81,5 +92,7 @@ const MODEL_REMINDER =
 export function modelReminder(request: AgentRequest): string | undefined {
   if (request.model === undefined || !/opus/i.test(request.model)) return undefined
   if (!UNTYPED_AGENTS.has(request.subagentType ?? '')) return undefined
-  return chooseModel(request) === 'sonnet' ? MODEL_REMINDER : undefined
+  const intent = request.description
+  if (HARD_WORK.test(intent) || OPEN_WORK.test(intent)) return undefined
+  return BUILD_WORK.test(intent) || BUILD_ORDER.test(request.prompt) ? MODEL_REMINDER : undefined
 }

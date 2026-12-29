@@ -26,6 +26,7 @@ The scratchpad is Claude Code's own per-session folder; Claude Code decides how 
 
 - The output of Bash calls, as Claude Code passes it to the plugin.
 - A file the model reads whole, to decide whether it is long enough for an outline and to build one.
+- Claude Code's list of the session's agents: their size, state and the time of their last request, to tell whether an agent's prompt cache still holds.
 - A subagent's task text, to choose a model for an untyped subagent.
 - Claude Code's saved copy of a large output (the path Claude Code reports), to read its last bytes for the exit status and its failures. A copy over 8 MiB is read as its first and last 4 MiB.
 - Claude Code's session figures (context size, auto-compaction threshold, cost estimate, prompt cache), all computed locally, for the context guard and `/lean`.

@@ -14,6 +14,20 @@ out the ones it has nothing for:
 - **Fixed**: bug fixes.
 - **Security**: fixes and hardening that affect what the plugin reads, writes or removes.
 
+## [1.4.0] - 2026-12-29
+
+### Added
+
+- In a subagent, a leading `sleep` that would outlast the agent's prompt cache is cut to end before it, and a line says so; one before anything that does more than read is left whole. Bash calls of one message that are not plain reads run one after another, so several long sleeps in one message used to cost a rewrite of the whole context. A wait for a background task gets the same limit.
+- The first message to a finished subagent that holds 120k tokens or more and whose cache has expired is held once, with what waking it costs and when a new agent does instead. Sent again, it goes through.
+- The README recommends a one-hour cache for subagents that wait or are returned to.
+
+### Changed
+
+- The reminder that sonnet fits well-specified implementation work also reads the task when its description names only the subject ("Trash for work items, API").
+- The note on a large subagent's report is also given on a one-hour cache, and names the lifetime.
+- Checked against Claude Code 2.1.358.
+
 ## [1.3.0] - 2026-12-22
 
 ### Added
@@ -93,7 +107,8 @@ First public release.
 - Log retention removes only the plugin's own regular `bash-*.log` files, never a link or any other file.
 - Policy plugins seated above user plugins are respected, never worked around.
 
-[Unreleased]: https://github.com/doancan/lean-context/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/doancan/lean-context/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/doancan/lean-context/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/doancan/lean-context/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/doancan/lean-context/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/doancan/lean-context/compare/v1.0.0...v1.1.0

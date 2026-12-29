@@ -5,6 +5,7 @@
 import type { BuiltinToolResults, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { gaveUpOn } from './background-wait'
+import { asWritten } from './cache-deadline'
 import { condensePolicy, hidesStatus, isRoutineRun } from './command-policy'
 import { CLAUDE_CODE_CUT, condense, optionsFor } from './condense'
 import {
@@ -162,8 +163,9 @@ export async function shapeBashRun($: EngineInterface, e: BashRun, ran: BashAnsw
   const givenUp = gaveUpOn(ran.deny ?? (ran.isError === true ? (ran.text ?? '') : ran.result.stdout))
   if (givenUp !== undefined) session.markedTasks.delete(givenUp)
   if (ran.deny !== undefined) return ran
-  const command = withoutExitMarker(e.command)
-  const isMarked = command !== e.command
+  const unmarked = withoutExitMarker(e.command)
+  const isMarked = unmarked !== e.command
+  const command = asWritten(unmarked)
   // A call marked before the switch went off is still unmarked here, so its status stays right.
   if (!isMarked && !(await isEnabled($))) return ran
   const loop = e.agentId ?? MAIN_LOOP

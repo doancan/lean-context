@@ -72,3 +72,36 @@ Run on 2026-12-20 with Claude Code 2.1.353, main model sonnet, the installed plu
 | **Pooled cost ratio** | | | **0.755** (95% CI 0.620–0.940) | | | |
 
 Limits: three reps per task, so no single task's change is significant, and the pooled interval holds the tasks fixed, which makes it too narrow. The poll wait did not fire: in `sd-slow` both arms' subagents waited by other means (one set its own long timeout, one polled a log it wrote itself, which the plugin leaves alone). Its saving shows only in long sessions with background builds, and is to be measured there with the transcripts of real sessions.
+
+## 1.4.0: a late follow-up
+
+What the hold on a cold agent's message changes, against 1.2.0. Run on 2026-12-29 with Claude Code 2.1.358, non-interactive, the installed plugin disabled, three runs per arm side by side.
+
+**Task.** A coordinator (opus) starts a reviewer (sonnet) that reads this repository's hooks, tests and docs and part of the API types, about 150k tokens. Six minutes after the report a follow-up change to three files, with two planted bugs, is to be sent back to the reviewer for a re-review.
+
+| Arm | Re-review cost (USD) | Session cost (USD) | Followed the advice | Both bugs found |
+| --- | --- | --- | --- | --- |
+| 1.2.0 | 0.618, 0.574, 0.584 | 2.45, 2.23, 2.25 | – | 3 of 3 |
+| 1.4.0 | 0.188, 0.181, 0.175 | 2.02, 1.97, 1.83 | 3 of 3 | 3 of 3 |
+| Change of the mean | −69% | −16% | | |
+
+**A round without a difference.** With a sonnet coordinator told to have the change "re-reviewed by a reviewer agent", all six runs started a new reviewer by themselves. The hold never came up and the cost was the same ($1.56 against $1.55). Both bugs were found in all six.
+
+**Limits.** One situation, chosen because it was the largest cost in two real sessions, and three runs per arm. The saving in a whole session depends on how often finished agents are messaged late. Follow-up that needs what only the old agent knows was not tested.
+
+## The one-hour cache, observed
+
+Subagent requests of two live sessions in the hours after `subagentPromptCacheTtl: "1h"` was set (2026-12-29, 2,328 requests). Of 149 pauses of five minutes or longer, 22 lost the cache; in the hours before, 198 of 226 did. The requests cost $293, $26 of it the one-time rewrite when the setting changed. Priced on a five-minute cache that loses 88% of such pauses, as it did before, the same requests come to $341: the setting saved 14% with the switch counted, 18% without it. This is a repricing of what the agents did, not a second run, and leaves out advisor calls.
+
+## Which model implements, and the advisor
+
+Four real fixes of a TypeScript project were given again to an implementer that started from the commit before each, two runs per arm. The fix's own tests stayed hidden, and an independent reviewer scored the 32 diffs without knowing the arm.
+
+| Implementer | Review score (of 10) | Sent back | Cost per run (USD) |
+| --- | --- | --- | --- |
+| opus, advisor off | 8.81 | 1 of 8 | 1.06 |
+| opus, advisor on | 8.75 | 0 of 8 | 1.13 |
+| sonnet, advisor on | 8.25 | 0 of 8 | 2.43 |
+| sonnet, advisor off | 7.25 | 2 of 8 | 0.43 |
+
+The hidden tests did not separate the arms: every arm passed two tasks and missed the same cases of the other two, where the brief was ambiguous. Sonnet called the advisor in all eight runs, opus in one, so this says nothing about what the advisor adds to opus. An advisor call reads the whole conversation uncached at the advisor model's price. On the two well-defined tasks sonnet alone was close to the others; on the race condition it was sent back both times. The plugin cannot see or stop an advisor call.
