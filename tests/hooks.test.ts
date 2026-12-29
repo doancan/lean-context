@@ -410,8 +410,8 @@ describe('agent reports', () => {
     expect((await delivered($, on, { tokenCount: 119_000, lastRequest })).text).toBe('Outcome: done')
   })
 
-  test('an agent cached for an hour gets no note', async ($, on) => {
-    expect((await delivered($, on, { tokenCount: 187_400, lastRequest: { ...lastRequest, cacheTtl: '1h' } })).text).toBe('Outcome: done')
+  test('an agent cached for an hour is said to be', async ($, on) => {
+    expect((await delivered($, on, { tokenCount: 187_400, lastRequest: { ...lastRequest, cacheTtl: '1h' } })).text).toContain('one hour')
   })
 
   test('a report another plugin took stays taken', async ($, on) => {
@@ -431,6 +431,113 @@ describe('agent reports', () => {
 
   test('a failed lookup leaves the report whole', async ($, on) => {
     expect((await delivered($, on, undefined)).text).toBe('Outcome: done')
+  })
+})
+
+describe('messages to a cold agent', () => {
+  const NOW = 10 * 60_000
+  const cold = { id: 'a1', name: 'reviewer', status: 'completed', tokenCount: 225_000, startTime: 1, lastRequest: { at: 0, model: 'claude-opus-5-6', cacheTtl: '5m' } }
+
+  function messaging(on: On, agents: () => unknown[], store?: Record<string, unknown>) {
+    world(on, store === undefined ? {} : { store })
+    on('clock.now', () => ({ value: NOW }) as never)
+    on('agent.list', () => ({ value: agents() }) as never)
+    const sent: string[] = []
+    on('tool.run', { tool: 'SendMessage' }, (_, e) => {
+      sent.push(String((e as unknown as { message: string }).message))
+      return { result: { success: true, message: 'sent' } } as never
+    })
+    return sent
+  }
+  const send = ($: Engine, to: string, message = 'look again') => $.tool.call({ tool: 'SendMessage', to, message } as never)
+
+  test('the first is held with what it costs, and sending it again goes through', async ($, on) => {
+    const sent = messaging(on, () => [cold])
+    const held = await send($, 'a1')
+    expect(reasonOf(held as never)).toContain('225k tokens')
+    expect(sent).toEqual([])
+    await send($, 'a1')
+    expect(sent).toEqual(['look again'])
+  })
+
+  test('an agent addressed by name is found; after it ran again and went cold, it is held again', async ($, on) => {
+    let agent = cold
+    const sent = messaging(on, () => [agent])
+    await send($, 'reviewer')
+    await send($, 'reviewer')
+    expect(sent.length).toBe(1)
+    agent = { ...cold, lastRequest: { ...cold.lastRequest, at: 60_000 } }
+    await send($, 'reviewer')
+    expect(sent.length).toBe(1)
+  })
+
+  test('an agent Claude Code no longer lists is known from its report', async ($, on) => {
+    let listed: unknown[] = [{ ...cold, status: 'running' }]
+    const sent = messaging(on, () => listed)
+    on('agent.report', () => ({ text: 'Outcome: done' }) as never)
+    await $.agent.report({ agentId: 'a1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'Outcome: done' } as never)
+    listed = []
+    expect(reasonOf((await send($, 'reviewer')) as never)).toContain('225k tokens')
+    listed = [{ ...cold, status: 'running' }]
+    await send($, 'a1')
+    expect(sent.length).toBe(1)
+  })
+
+  test('of two agents with one name the newest is the one addressed', async ($, on) => {
+    const warm = { ...cold, id: 'a2', startTime: 2, lastRequest: { ...cold.lastRequest, at: NOW - 1000 } }
+    const sent = messaging(on, () => [warm, cold])
+    await send($, 'reviewer')
+    expect(sent.length).toBe(1)
+  })
+
+  test('each sender is told once', async ($, on) => {
+    const sent = messaging(on, () => [cold])
+    await send($, 'a1')
+    const other = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'mine', agentId: 'a7' } as never)
+    expect(reasonOf(other as never)).toContain('225k tokens')
+    await send($, 'a1')
+    expect(sent).toEqual(['look again'])
+  })
+
+  test('an empty report still tells when the agent last ran', async ($, on) => {
+    let listed: unknown[] = [cold]
+    const sent = messaging(on, () => listed)
+    on('agent.report', (_, e) => ({ text: (e as unknown as { text: string }).text }) as never)
+    const report = { agentId: 'a1', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'done' }
+    await $.agent.report(report as never)
+    listed = [{ ...cold, lastRequest: { ...cold.lastRequest, at: NOW - 5000 } }]
+    await $.agent.report({ ...report, status: 'stopped', text: '' } as never)
+    listed = []
+    await send($, 'a1')
+    expect(sent.length).toBe(1)
+  })
+
+  test('a call without a message, to hear when a session is idle, goes out', async ($, on) => {
+    world(on)
+    on('agent.list', () => ({ value: [cold] }) as never)
+    let calls = 0
+    on('tool.run', { tool: 'SendMessage' }, () => { calls++; return { result: { success: true } } as never })
+    await $.tool.call({ tool: 'SendMessage', to: 'a1', notify_when_idle: true } as never)
+    expect(calls).toBe(1)
+  })
+
+  test('warm and unknown receivers, and a switched-off plugin, are never held', async ($, on) => {
+    const sent = messaging(on, () => [{ ...cold, lastRequest: { ...cold.lastRequest, at: NOW - 1000 } }])
+    await send($, 'a1')
+    await send($, 'main')
+    expect(sent.length).toBe(2)
+  })
+
+  test('off, a cold agent is messaged at once', async ($, on) => {
+    const sent = messaging(on, () => [cold], { [STORE_ENABLED]: false })
+    await send($, 'a1')
+    expect(sent.length).toBe(1)
+  })
+
+  test('when the agents cannot be listed the message goes out', async ($, on) => {
+    const sent = messaging(on, () => { throw new Error('host gone') })
+    await send($, 'a1')
+    expect(sent.length).toBe(1)
   })
 })
 
@@ -527,6 +634,60 @@ describe('background waits', () => {
     const ran = await $.tool.call({ tool: 'Bash', command: `sleep 60; cat ${OUT}/b2.output`, agentId: 'a1' } as never)
     expect(ran.deny !== undefined || ran.isError === true).toBe(true)
     expect(await polledWaits($)).toBe(0)
+  })
+
+  /** A subagent whose last request began `ago` seconds back, on a five-minute cache. */
+  function runningAgent(on: On, ago: number, cacheTtl = '5m') {
+    on('clock.now', () => ({ value: 1_000_000 }) as never)
+    on('agent.list', () => ({ value: [{ id: 'a1', status: 'running', tokenCount: 220_000, lastRequest: { at: 1_000_000 - ago * 1000, model: 'claude-opus-5-6', cacheTtl } }] }) as never)
+  }
+
+  test('a second sleep in one message is cut before the cache is lost', async ($, on) => {
+    world(on)
+    runningAgent(on, 176)
+    const seen = recordBash(on, () => ({}))
+    await $.tool.call({ tool: 'Bash', command: 'sleep 175; gh pr checks 12', agentId: 'a1' } as never)
+    expect(String(seen[0]?.command)).toContain('sleep 94;')
+    expect(String(seen[0]?.command).endsWith('; gh pr checks 12')).toBe(true)
+  })
+
+  test('a sleep before a test run is left whole, and the run still marked', async ($, on) => {
+    world(on)
+    runningAgent(on, 176)
+    const seen = recordBash(on, () => ({}))
+    await $.tool.call({ tool: 'Bash', command: 'sleep 175; npm test', agentId: 'a1' } as never)
+    expect(seen[0]?.command).toBe(`sleep 175; npm test${EXIT_MARKER_SUFFIX}`)
+  })
+
+  test('cut waits that fail are no loop', async ($, on) => {
+    world(on)
+    runningAgent(on, 176)
+    on('tool.run', { tool: 'Bash' }, () => ({ isError: true, result: { stdout: '', stderr: '', interrupted: false }, text: 'Exit code 1' }) as never)
+    for (let run = 0; run < 4; run++) {
+      const ran = await $.tool.call({ tool: 'Bash', command: 'sleep 175; grep -q done x.log', agentId: 'a1' } as never)
+      expect(reasonOf(ran as never)).not.toContain('times in a row')
+    }
+  })
+
+  test('a sleep in time, on a one-hour cache, or in the main loop runs as written', async ($, on) => {
+    world(on)
+    runningAgent(on, 176, '1h')
+    const seen = recordBash(on, () => ({}))
+    await $.tool.call({ tool: 'Bash', command: 'sleep 175', agentId: 'a1' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'sleep 175' } as never)
+    expect(seen.map(call => call.command)).toEqual(['sleep 175', 'sleep 175'])
+  })
+
+  test('a wait for a task ends before the cache is lost, and the task is still waited for next time', async ($, on) => {
+    world(on)
+    runningAgent(on, 200)
+    const seen = recordBash(on, command => (command.includes('npm run build') ? background('b8') : { stdout: `${stillRunningNote('b8', 70)}\n` }))
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', run_in_background: true, agentId: 'a1' } as never)
+    const poll = { tool: 'Bash', command: `sleep 60; cat ${OUT}/b8.output`, agentId: 'a1' }
+    await $.tool.call(poll as never)
+    await $.tool.call(poll as never)
+    expect(String(seen[1]?.command)).toContain('SECONDS + 70')
+    expect(String(seen[2]?.command)).toContain('SECONDS + 70')
   })
 
   test('a subagent runner with no timeout of its own gets the longer one; the main loop keeps the default', async ($, on) => {

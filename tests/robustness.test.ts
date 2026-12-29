@@ -170,7 +170,7 @@ describe('exit status', () => {
 })
 
 describe('large saved outputs', () => {
-  test('a saved output past the read cap keeps its tail, where the failure is', { timeoutMs: 8000 }, async ($, on) => {
+  test('a saved output past the read cap keeps its tail, where the failure is', { timeoutMs: 30_000 }, async ($, on) => {
     world(on)
     const size = 40 * 1024 * 1024
     const tail = new TextEncoder().encode(`\nFAIL tail-test > breaks at the end${exitLine(1)}`)

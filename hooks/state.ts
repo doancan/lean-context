@@ -2,10 +2,11 @@
 // a hot reload; the session tally is mirrored in `$.state` so it survives one,
 // and the switch and lifetime tally live in `$.store`, shared by sessions.
 
-import type { EngineInterface } from 'claude-code'
+import type { AgentInfo, EngineInterface } from 'claude-code'
 
 import {
   LIFETIME_WRITE_TRIES,
+  MAX_FINISHED_AGENTS,
   MAX_MARKED_TASKS,
   MAX_TRACKED_LOOPS,
   STORE_ENABLED,
@@ -39,6 +40,10 @@ export const session = {
   compaction: undefined as { readonly window: number; readonly threshold: number | undefined } | undefined,
   /** Background tasks whose output will end with a status line, by id, with that output's path. */
   markedTasks: new Map<string, string>(),
+  /** Agents that reported, as they were then: Claude Code drops a finished agent from its list, but a message still wakes it. */
+  finishedAgents: new Map<string, AgentInfo>(),
+  /** Messages held once because they would wake a cold agent: sender and agent, with the request the agent's cache dates from. */
+  heldWakes: new Map<string, number>(),
   /** Whether a failure to read the context fill was logged, so it is logged once. */
   isFillFailureLogged: false,
 }
@@ -249,4 +254,33 @@ export function rememberMarkedTask(taskId: string, outputPath: string): void {
   if (session.markedTasks.size <= MAX_MARKED_TASKS) return
   const oldest = session.markedTasks.keys().next().value
   if (oldest !== undefined) session.markedTasks.delete(oldest)
+}
+
+/**
+ * Whether a message to a cold agent is to be held: each sender's first one
+ * since the agent last ran is, its next goes through. An agent whose cache dates from a
+ * later request has run since, so its next cold wake is a new choice.
+ */
+export function holdsWake(sender: string, agentId: string, lastRequestAt: number): boolean {
+  const pair = `${sender} ${agentId}`
+  if (session.heldWakes.get(pair) === lastRequestAt) return false
+  session.heldWakes.delete(pair)
+  session.heldWakes.set(pair, lastRequestAt)
+  const oldest = session.heldWakes.keys().next().value
+  if (session.heldWakes.size > MAX_TRACKED_LOOPS && oldest !== undefined) session.heldWakes.delete(oldest)
+  return true
+}
+
+/** Remembers an agent that reported, so a later message to it can be priced. */
+export function rememberFinished(agent: AgentInfo): void {
+  session.finishedAgents.delete(agent.id)
+  session.finishedAgents.set(agent.id, agent)
+  const oldest = session.finishedAgents.keys().next().value
+  if (session.finishedAgents.size > MAX_FINISHED_AGENTS && oldest !== undefined) session.finishedAgents.delete(oldest)
+}
+
+/** The agents a message can reach: those listed now, and those that finished and left the list. */
+export function reachableAgents(listed: readonly AgentInfo[]): AgentInfo[] {
+  const listedIds = new Set(listed.map(agent => agent.id))
+  return [...listed, ...[...session.finishedAgents.values()].filter(agent => !listedIds.has(agent.id))]
 }

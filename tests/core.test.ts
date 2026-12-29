@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { modelReminder, routeAgent } from '../hooks/agent-router'
+import { coldAgentNote, coldWakeCost } from '../hooks/cold-agent'
+import { asWritten, secondsBeforeCold, withinCache } from '../hooks/cache-deadline'
 import { BACKGROUND_WAIT_SECONDS, gaveUpOn, parsePoll, stillRunningNote, waitingPoll } from '../hooks/background-wait'
 import { condensePolicy, hidesStatus, isRoutineRun } from '../hooks/command-policy'
 import { classify, collapseRepeats, condense, MAX_CONDENSED_CHARS, normalizeLines } from '../hooks/condense'
@@ -578,5 +580,114 @@ describe('turn summary', () => {
   test('output kept past the preview in the same turn does not shrink the saving it reports', () => {
     const after = { ...before, condensedCalls: 5, charsBefore: 52000, charsAfter: 19200, charsExtra: 8000 }
     expect(turnSummary(before, after)).toBe('lean-context saved ~8.2k tokens this turn (3 outputs trimmed)')
+  })
+})
+
+describe('cache deadline', () => {
+  const MINUTE = 60_000
+  const agent = (cacheTtl: '5m' | '1h' | undefined, tokenCount = 200_000) => ({
+    tokenCount,
+    lastRequest: { at: 0, model: 'claude-opus-5-6', ...(cacheTtl === undefined ? {} : { cacheTtl }) },
+  })
+
+  test('counts from the start of the last request, short of the lifetime by a margin', () => {
+    expect(secondsBeforeCold(agent('5m'), 0)).toBe(270)
+    expect(secondsBeforeCold(agent('5m'), 3 * MINUTE)).toBe(90)
+    expect(secondsBeforeCold(agent('1h'), 3 * MINUTE)).toBe(3390)
+  })
+
+  test('says nothing when the cache is already lost, its lifetime unknown, or the context small', () => {
+    expect(secondsBeforeCold(agent('5m'), 5 * MINUTE)).toBeUndefined()
+    expect(secondsBeforeCold(agent(undefined), 0)).toBeUndefined()
+    expect(secondsBeforeCold(agent('5m', 40_000), 0)).toBeUndefined()
+    expect(secondsBeforeCold(undefined, 0)).toBeUndefined()
+  })
+
+  test('a leading sleep past the deadline is cut to it and says so; the rest is kept as written', () => {
+    const cut = withinCache('sleep 175; gh pr checks 12', 90)
+    expect(cut).toContain('sleep 90;')
+    expect(cut).toContain('90 of 175 s')
+    expect(cut?.endsWith('; gh pr checks 12')).toBe(true)
+    expect(withinCache('sleep 175 && tail x.log', 90)?.endsWith(' && tail x.log')).toBe(true)
+    expect(withinCache('  sleep 178  ', 90)).toContain('sleep 90;')
+    expect(withinCache('sleep 178\nls', 90)?.endsWith('\nls')).toBe(true)
+  })
+
+  test('only a check that reads may come early', () => {
+    const checks = [
+      "sleep 172; gh pr checks 2641 -R a/b 2>/dev/null | cut -f1,2 | grep -E 'pending|fail'",
+      'sleep 175; cd /repo && tail -5 "build log.txt" 2>&1',
+      "sleep 175; gh api repos/a/b/actions/runs/5 --jq '\"\\(.status) > \\(.conclusion)\"'",
+    ]
+    for (const command of checks) expect(withinCache(command, 90)).toBeDefined()
+    const actions = [
+      'sleep 175; npm test', 'sleep 175 && ./retry.sh', 'sleep 175; kill $PID', 'sleep 175; tail x.log; rm x.log',
+      'sleep 175; cat a > b', 'sleep 175; gh api -X POST repos/a/b', 'sleep 175; gh api repos/a/b -f state=closed', 'sleep 175; echo "$(./deploy)"',
+      'sleep 175; cat `./deploy`', 'sleep 175; grep x <(./deploy)', 'sleep 175; sed -i s/a/b/ x', 'sleep 175; gh pr merge 5',
+      // Quotes and comments that hide a step.
+      String.raw`sleep 175; echo \"; rm x; echo \"`, String.raw`sleep 175; echo "say \"hi"; rm "x"`, "sleep 175; tail x # don't rush\nkill 5 # don't",
+      `sleep 175; echo "don't"; rm x; echo "don't"`,
+      // Flags that make a reader write or run something.
+      'sleep 175; gh api -XDELETE repos/a/b', 'sleep 175; gh api repos/a/b -fstate=closed', 'sleep 175; gh api "-X" DELETE repos/a/b',
+      "sleep 175; sed -n 'w out' x", 'sleep 175; sort --output=x y', 'sleep 175; sort -uo x y', 'sleep 175; uniq a b', 'sleep 175; rg --pre ./run x', 'sleep 175; date -s 10:00',
+    ]
+    for (const command of actions) expect(withinCache(command, 90)).toBeUndefined()
+  })
+
+  test('a cut command is known by what the model wrote', () => {
+    for (const command of ['sleep 175; tail -3 x.log', 'sleep 175', 'sleep 175 && date']) {
+      expect(asWritten(withinCache(command, 90) ?? '')).toBe(command)
+    }
+    expect(asWritten('sleep 60; ls')).toBe('sleep 60; ls')
+  })
+
+  test('a sleep that fits, one inside a command, and one whose length is not a plain number stay', () => {
+    for (const command of ['sleep 60; ls', 'npm test; sleep 175', 'sleep 175 | cat', 'sleep 175 & wait', 'sleep 3m', 'sleep $N', 'sleep 175 200', 'for i in 1 2; do sleep 175; done']) {
+      expect(withinCache(command, 90)).toBeUndefined()
+    }
+  })
+})
+
+describe('cold wake', () => {
+  const HOUR = 3_600_000
+  const finished = { id: 'a1', tokenCount: 225_000, status: 'completed' as const, lastRequest: { at: 0, model: 'claude-opus-5-6', cacheTtl: '5m' as const } }
+
+  test('a finished, large agent past its cache lifetime is a cold wake', () => {
+    expect(coldWakeCost(finished, 6 * 60_000)).toContain('225k tokens')
+    expect(coldWakeCost({ ...finished, status: 'idle' }, 6 * 60_000)).toBeDefined()
+  })
+
+  test('a warm, small, or working agent is not', () => {
+    expect(coldWakeCost(finished, 4 * 60_000)).toBeUndefined()
+    expect(coldWakeCost({ ...finished, tokenCount: 119_000 }, HOUR)).toBeUndefined()
+    expect(coldWakeCost({ ...finished, status: 'running' }, HOUR)).toBeUndefined()
+    expect(coldWakeCost({ ...finished, status: 'waiting' }, HOUR)).toBeUndefined()
+    expect(coldWakeCost({ ...finished, lastRequest: { ...finished.lastRequest, cacheTtl: '1h' } }, HOUR / 2)).toBeUndefined()
+    expect(coldWakeCost(undefined, HOUR)).toBeUndefined()
+  })
+
+  test('the report note names the lifetime the agent has', () => {
+    expect(coldAgentNote(finished)).toContain('five minutes')
+    expect(coldAgentNote({ ...finished, lastRequest: { ...finished.lastRequest, cacheTtl: '1h' } })).toContain('one hour')
+  })
+})
+
+describe('model reminder on tasks named by their subject', () => {
+  const ask = (description: string, prompt: string) => modelReminder({ description, prompt, model: 'opus' })
+
+  test('implementation is read from the task when the description names only the subject', () => {
+    expect(ask('Trash for work items, API (#2280)', 'Implement the endpoints. Tests first, then open the PR.')).toBeDefined()
+    expect(ask('FILE and --wait over SSH', 'Implement it, tests first.')).toBeDefined()
+    expect(ask('FILE and --wait over SSH', 'Read the module, please implement it and open a PR.')).toBeDefined()
+    expect(ask('Board columns', 'Steps:\n- Implement the columns')).toBeDefined()
+  })
+
+  test('judgment work stays unremarked, whatever its task text says', () => {
+    for (const description of ['Review PR #2719 (lost answer)', 'Find why Escape is lost', 'Root cause of WebKit flakes', 'Research v0.21 readiness', 'Visual/contrast panel re-check', 'Animated sign-in prototype']) {
+      expect(ask(description, 'Red first, then implement the fix and open the PR.')).toBeUndefined()
+    }
+    for (const prompt of ['Say what is there.', 'Look at the open PR 12.', 'Say how they implement caching.', 'Do not implement anything.', 'They re-implement caching.', 'Then open PR 12 and list its checks.']) {
+      expect(ask('List PR 5b head interactions', prompt)).toBeUndefined()
+    }
   })
 })

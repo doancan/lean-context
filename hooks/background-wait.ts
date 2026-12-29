@@ -46,9 +46,15 @@ export function parsePoll(command: string): Poll | undefined {
   return { taskId: output[1] ?? '', check }
 }
 
-/** The line a wait prints when the task is still running at the cap; it names the task. */
-export function stillRunningNote(taskId: string): string {
-  return `[${PLUGIN_NAME}: task ${taskId} still running after ${BACKGROUND_WAIT_SECONDS} s; a further poll of it is not held]`
+/**
+ * The line a wait prints when the task is still running at its end; it names
+ * the task. A wait cut short to keep the cache says nothing of how long the
+ * task will take, so only a full one gives the task up.
+ */
+export function stillRunningNote(taskId: string, seconds: number = BACKGROUND_WAIT_SECONDS): string {
+  return seconds < BACKGROUND_WAIT_SECONDS
+    ? `[${PLUGIN_NAME}: task ${taskId} is still running; waited ${seconds} s, so this context stays cached]`
+    : `[${PLUGIN_NAME}: task ${taskId} still running after ${seconds} s; a further poll of it is not held]`
 }
 
 const STILL_RUNNING = new RegExp(`\\[${PLUGIN_NAME}: task ([A-Za-z0-9_-]+) still running after`)
@@ -65,15 +71,15 @@ function quoted(text: string): string {
 
 /**
  * The poll as one wait: until the status line ends the task's output (its
- * path as the engine reported it) or the cap passes, then the model's check.
+ * path as the engine reported it) or `seconds` pass, then the model's check.
  */
-export function waitingPoll(poll: Poll, outputPath: string): string {
+export function waitingPoll(poll: Poll, outputPath: string, seconds: number = BACKGROUND_WAIT_SECONDS): string {
   const deadline = 'lean_context_until'
   const isDone = `tail -c ${OUTPUT_TAIL_BYTES} ${quoted(outputPath)} 2>/dev/null | grep -q '${MARKER_GREP_PATTERN}'`
   return (
-    `${deadline}=$((SECONDS + ${BACKGROUND_WAIT_SECONDS})); ` +
+    `${deadline}=$((SECONDS + ${seconds})); ` +
     `while [ "$SECONDS" -lt "$${deadline}" ] && ! ${isDone}; do sleep ${LOOK_INTERVAL_SECONDS}; done; ` +
-    `${isDone} || echo ${quoted(stillRunningNote(poll.taskId))}; ` +
+    `${isDone} || echo ${quoted(stillRunningNote(poll.taskId, seconds))}; ` +
     poll.check
   )
 }

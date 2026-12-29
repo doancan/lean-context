@@ -4,9 +4,10 @@
 import type { EngineInterface, Register, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { modelReminder, routeAgent } from './agent-router'
-import { BACKGROUND_WAIT_TIMEOUT_MS, parsePoll, waitingPoll } from './background-wait'
+import { BACKGROUND_WAIT_SECONDS, BACKGROUND_WAIT_TIMEOUT_MS, parsePoll, waitingPoll } from './background-wait'
 import { shapeBashRun } from './bash-pipeline'
-import { coldAgentNote } from './cold-agent'
+import { secondsBeforeCold, withinCache } from './cache-deadline'
+import { addressee, coldAgentNote, coldWakeCost } from './cold-agent'
 import { registerStatusBar } from './status-bar'
 import { condensePolicy } from './command-policy'
 import {
@@ -45,10 +46,13 @@ import {
   flushLedger,
   forgetCompaction,
   forgetEnabled,
+  holdsWake,
   isEnabled,
   note,
   noteReach,
+  reachableAgents,
   readLifetime,
+  rememberFinished,
   resetLedger,
   restoreLedger,
   session,
@@ -106,9 +110,41 @@ async function outlineFor($: EngineInterface, path: string): Promise<string | un
 /** The note on a finished agent's context; none when the host cannot tell its size, so the report always arrives. */
 async function coldNoteFor($: EngineInterface, agentId: string): Promise<string | undefined> {
   try {
-    return coldAgentNote((await $.agent.list()).find(agent => agent.id === agentId))
+    const agent = (await $.agent.list()).find(({ id }) => id === agentId)
+    if (agent === undefined) return undefined
+    // It may still read as running while its report is on its way.
+    rememberFinished({ ...agent, status: 'completed' })
+    return coldAgentNote(agent)
   } catch (error) {
     $.ui.log(`${PLUGIN_NAME}: the size of a finished agent was not available: ${String(error)}`)
+    return undefined
+  }
+}
+
+/** What to tell the sender of a message that would wake a cold agent; none when it goes out, as it does when the host cannot list the agents. */
+async function heldWakeNote($: EngineInterface, sender: string, to: string): Promise<string | undefined> {
+  try {
+    const agent = addressee(reachableAgents(await $.agent.list()), to)
+    const cost = coldWakeCost(agent, await $.clock.now())
+    if (cost === undefined || agent?.lastRequest === undefined) return undefined
+    return holdsWake(sender, agent.id, agent.lastRequest.at) ? cost : undefined
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: whether a message wakes a cold agent was not checked: ${String(error)}`)
+    return undefined
+  }
+}
+
+// A command that may wait: only for these is a subagent's cache looked up.
+const WAITS = /^\s*sleep\s/
+
+/** How long a subagent's waiting command may take before its cache is lost; undefined when that sets no limit. */
+async function waitLimit($: EngineInterface, e: BashCall): Promise<number | undefined> {
+  if (e.agentId === undefined || e.run_in_background === true || !WAITS.test(e.command)) return undefined
+  try {
+    const agent = (await $.agent.list()).find(({ id }) => id === e.agentId)
+    return secondsBeforeCold(agent, await $.clock.now())
+  } catch (error) {
+    $.ui.log(`${PLUGIN_NAME}: how long a subagent may wait was not available: ${String(error)}`)
     return undefined
   }
 }
@@ -145,17 +181,20 @@ type BashCall = Extract<ToolCallInput, { readonly tool: 'Bash' }>
  * The Bash call as the plugin runs it: a subagent's poll of a marked task made
  * one wait for it; a background command marked so a poll can tell it ended; a runner
  * marked for its exit status, and in a subagent given time to finish in the
- * foreground.
+ * foreground. A wait ends within `limit` seconds, when there is one.
  */
-function plannedBash(e: BashCall): { readonly call: BashCall; readonly isPollWait: boolean } {
+function plannedBash(e: BashCall, limit: number | undefined): { readonly call: BashCall; readonly isPollWait: boolean } {
   // Only a subagent polls: the main loop is told when a task ends, and the person may be waiting on it.
   const poll = e.agentId === undefined || e.run_in_background === true ? undefined : parsePoll(e.command)
   const outputPath = poll === undefined ? undefined : session.markedTasks.get(poll.taskId)
   // The check must read the output the engine named, not a path that merely shares the task id.
   if (poll !== undefined && outputPath !== undefined && poll.check.includes(outputPath)) {
+    const seconds = Math.min(BACKGROUND_WAIT_SECONDS, limit ?? BACKGROUND_WAIT_SECONDS)
     const timeout = Math.max(e.timeout ?? 0, BACKGROUND_WAIT_TIMEOUT_MS)
-    return { call: { ...e, command: waitingPoll(poll, outputPath), timeout }, isPollWait: true }
+    return { call: { ...e, command: waitingPoll(poll, outputPath, seconds), timeout }, isPollWait: true }
   }
+  const cut = limit === undefined ? undefined : withinCache(e.command, limit)
+  if (cut !== undefined) return { call: { ...e, command: cut }, isPollWait: false }
   if (e.run_in_background === true) {
     return { call: endsCleanly(e.command) ? { ...e, command: withBackgroundExitMarker(e.command) } : e, isPollWait: false }
   }
@@ -279,17 +318,28 @@ export const register: Register = on => {
     return { ...ran, context: [...(ran.context ?? []), reminder] }
   })
 
+  // Held once, never refused: the sender may know why only this agent will do.
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    // Without a message the call only asks to hear when a session is idle; it wakes nobody.
+    const message: string | undefined = e.message
+    if (!message || !(await isEnabled($))) return next(e)
+    const held = await heldWakeNote($, e.agentId ?? MAIN_LOOP, String(e.to))
+    return held === undefined ? next(e) : { deny: held }
+  })
+
   on('agent.report', async ($, e, next) => {
-    const reported = await next(e)
-    if (reported.consumed !== undefined || reported.text.length === 0 || !(await isEnabled($))) return reported
+    if (!(await isEnabled($))) return next(e)
+    // Before anything else, and whatever the report holds: this is when the agent's size and last request are known.
     const coldNote = await coldNoteFor($, e.agentId)
+    const reported = await next(e)
+    if (reported.consumed !== undefined || reported.text.length === 0) return reported
     return coldNote === undefined ? reported : { ...reported, text: `${reported.text}\n\n${coldNote}` }
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const site = { agentId: e.agentId, origin: next.origin.plugin }
     if (!(await isEnabled($))) return withContextNote($, await next(e), site)
-    const planned = plannedBash(e)
+    const planned = plannedBash(e, await waitLimit($, e))
     const ran = await next(planned.call)
     // Counted once the wait ran; a tally that cannot be written never fails the call.
     if (planned.isPollWait && ran.deny === undefined && ran.isError !== true) {
